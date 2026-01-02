@@ -1,0 +1,9 @@
+*.env
+*.DS_Store
+.serverless/
+node_modules/
+lib/
+volumes/
+serverless.yml
+.npmrc
+.layer/
