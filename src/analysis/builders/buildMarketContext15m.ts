@@ -1,37 +1,46 @@
-import { detectRegime15m } from '../../domain/utils/detectTegime15m';
-import { DailyLevels, MarketContext15m } from '../../types/intradayContext';
+import { assessDataHealth, getMinRequiredCandles } from '../../domain/utils/dataHealthCheck';
+import { DataHealthCheck } from '../../types/dataHealthCheck.types';
+import { DailyLevels, MarketContext15m } from '../../types/intraday/intradayContext';
 import { Candle } from '../../types/market';
-import { atrWilder, dollarVolumeLast, ema, last, rvol20, vwapSeries } from '../indicators';
+import { atrWilder, ema, last, rvol20, vwapSeries } from '../indicators';
 
 export function buildMarketContext15m(params: {
   candles: Candle[];
   expectedLimit?: number;
+  strategy: string;
+  timeframeMinutes?: number; // default 15
   daily?: Partial<DailyLevels>;
-}): MarketContext15m {
-  const { candles, expectedLimit } = params;
+  isRth: (ts: string | number | Date) => boolean;
+}): MarketContext15m & { data_health_check: DataHealthCheck } {
+  const { candles, expectedLimit = 200, strategy, timeframeMinutes = 15, isRth } = params;
 
   const lastC = last(candles);
-  if (!lastC) {
-    throw new Error('buildMarketContext15m: no candles');
-  }
+  if (!lastC) throw new Error('buildMarketContext15m: no candles');
+
+  const minRequired = getMinRequiredCandles(strategy);
+
+  const healthCheck = assessDataHealth({
+    candles,
+    expectedLimit,
+    minRequired,
+    timeframeMinutes,
+    isRth,
+  });
 
   const closes = candles.map((c) => c.close);
-  const ema20 = last(ema(closes, 20)) ?? lastC.close;
-  const ema50 = last(ema(closes, 50)) ?? lastC.close;
-  const atr14 = last(atrWilder(candles, 14)) ?? 0;
-
   const price = lastC.close;
-  const atr_pct = price > 0 ? atr14 / price : 0;
 
-  const missingVolumeCandles = candles.reduce((acc, c) => acc + (c.volume == null ? 1 : 0), 0);
+  // Price-only indicators (degradables)
+  const ema20 = last(ema(closes, 20)) ?? price;
+  const ema50 = candles.length >= 50 ? (last(ema(closes, 50)) ?? null) : null;
+  const atr14 = candles.length >= 14 ? (last(atrWilder(candles, 14)) ?? null) : null;
+  const atr_pct = atr14 != null && price > 0 ? atr14 / price : null;
 
-  const missingCandles = expectedLimit != null ? Math.max(0, expectedLimit - candles.length) : 0;
+  // Volume indicators: tolerancia por % de missing volume
+  const canUseVolumeIndicators = healthCheck.can_trade_volume_dependent;
 
-  const vwap = missingVolumeCandles === 0 ? (last(vwapSeries(candles)) ?? null) : null;
-  const dist_to_vwap_pct = vwap != null && price > 0 ? (price - vwap) / price : null;
-
-  const rv = missingVolumeCandles === 0 ? rvol20(candles) : null;
-  const dv = missingVolumeCandles === 0 ? dollarVolumeLast(lastC) : null;
+  const vwap = canUseVolumeIndicators ? (last(vwapSeries(candles)) ?? null) : null;
+  const rv = canUseVolumeIndicators ? rvol20(candles) : null;
 
   const daily: DailyLevels = {
     prev_high: params.daily?.prev_high ?? null,
@@ -41,33 +50,26 @@ export function buildMarketContext15m(params: {
     gap_pct: params.daily?.gap_pct ?? null,
   };
 
-  const regime = detectRegime15m({ price, ema20, ema50, atr14, atr_pct });
-
   return {
-    timeframe: '15m',
-    as_of_ts: lastC.ts,
+    // ✅ tus campos existentes del contexto (ajustalos a tu type)
     price,
-
     ema20,
     ema50,
     atr14,
     atr_pct,
-
     vwap,
-    dist_to_vwap_pct,
-
     rvol20: rv,
-    dollar_volume_last: dv,
 
-    daily,
+    daily, // quedará activo cuando pague subscription
 
-    regime,
+    data_health_check: healthCheck,
 
+    // ✅ compatibilidad hacia atrás
     data_health: {
-      expected_limit: expectedLimit ?? null,
+      expected_limit: expectedLimit,
       candles_received: candles.length,
-      missing_candles: missingCandles,
-      missing_volume_candles: missingVolumeCandles,
+      missing_candles: healthCheck.missing_candles,
+      missing_volume_candles: healthCheck.missing_volume_candles,
     },
-  };
+  } as any;
 }

@@ -1,6 +1,6 @@
 import { Request, Response } from 'express';
 import { z } from 'zod';
-import { IntradayRunRequest } from '../types/dto.intraday';
+import { IntradayRunRequest } from '../types/intraday/dto.intraday';
 import { PolygonProvider } from '../providers/polygon/PolygonProvider';
 import { runIntradayAnalysisUseCase } from '../useCases/runIntradayAnalysisUseCase';
 

@@ -1,9 +1,9 @@
 import { applyTimeAndGapFilters15m } from '../../../domain/utils/intradayTimeFilters';
 import { lastSwingsFractalConfirmed } from '../../../domain/utils/lastSwingsFractalConfirmed';
-import { MarketContext15m } from '../../../types/intradayContext';
+import { MarketContext15m } from '../../../types/intraday/intradayContext';
 import { Candle } from '../../../types/market';
-import { ema, atrEma } from '../../indicators';
-import { lastSwingsFractal } from '../../swings';
+import { ema, atrEma, rsi } from '../../indicators';
+
 export type IntradayKeyLevels = {
   entry_reference: number | null;
   invalidation_level: number | null;
@@ -19,6 +19,7 @@ export type IntradayKeyLevels = {
 export type IntradayEvaluatorResult = {
   ok: boolean;
   failed_reasons: string[];
+  direction: 'LONG' | 'SHORT';
   key_levels: IntradayKeyLevels;
   evidence: any;
 };
@@ -28,41 +29,19 @@ function last<T>(arr: T[]) {
 }
 
 // RSI rápido (mismo estilo que ya usabas)
-function rsi(values: number[], period: number) {
-  if (values.length < period + 1) return [];
-  const gains: number[] = [];
-  const losses: number[] = [];
-  for (let i = 1; i < values.length; i++) {
-    const diff = values[i] - values[i - 1];
-    gains.push(Math.max(0, diff));
-    losses.push(Math.max(0, -diff));
-  }
-  const avgGain = ema(gains, period);
-  const avgLoss = ema(losses, period);
-  const out: number[] = [];
-  for (let i = 0; i < avgGain.length; i++) {
-    const g = avgGain[i];
-    const l = avgLoss[i];
-    const rs = l === 0 ? 100 : g / l;
-    out.push(100 - 100 / (1 + rs));
-  }
-  return out;
-}
 
 export function evaluateIntradayPullback15m(
   c15: Candle[],
   ctx: MarketContext15m,
 ): IntradayEvaluatorResult {
   const failed: string[] = [];
-  const tg = applyTimeAndGapFilters15m(ctx);
-
-  if (!tg.ok) failed.push(...tg.failed_reasons);
+  //   const tg = applyTimeAndGapFilters15m(ctx);
+  //   if (!tg.ok) failed.push(...tg.failed_reasons);
   // -----------------------------
   // 0) Data health + filtros pro
   // -----------------------------
   if (c15.length < 140) failed.push('Datos insuficientes 15m (>=140)');
   if (ctx.data_health.missing_volume_candles > 0) failed.push('Faltan volúmenes en velas (15m)');
-  if (!tg.ok) failed.push(...tg.failed_reasons);
 
   // Pullback funciona mal en RANGE o con muy poco volumen relativo
   if (ctx.regime === 'RANGE') failed.push('Regime RANGE (pullback baja calidad)');
@@ -72,6 +51,7 @@ export function evaluateIntradayPullback15m(
     return {
       ok: false,
       failed_reasons: failed,
+      direction: 'LONG',
       key_levels: {
         entry_reference: null,
         invalidation_level: null,
@@ -158,6 +138,7 @@ export function evaluateIntradayPullback15m(
       : null;
 
   const ok = failed.length === 0;
+  const direction: 'LONG' | 'SHORT' = trendUp ? 'LONG' : 'SHORT';
 
   return {
     ok,
@@ -170,13 +151,14 @@ export function evaluateIntradayPullback15m(
       resistance: null,
       support: null,
     },
+    direction,
     evidence: {
       ema20,
       ema50,
       atr14,
       rsi14,
       dist_to_ema20_pct: distToEma20Pct,
-      direction: trendUp ? 'UP' : trendDown ? 'DOWN' : 'NONE',
+      direction: direction,
       swings: {
         method: 'fractal_2_2',
         last_swing_low: swings.lastLow ?? null,

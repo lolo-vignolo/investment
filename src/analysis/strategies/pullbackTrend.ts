@@ -1,5 +1,5 @@
 import { Candle } from '../../types/market';
-import { ema, atrWilder } from '../indicators';
+import { ema, atrWilder, rsi } from '../indicators';
 import { lastSwingsFractal } from '../swings';
 import { highestHigh, lowestLow } from '../../domain/utils/prices';
 import { lastSwingsFractalConfirmed } from '../../domain/utils/lastSwingsFractalConfirmed';
@@ -54,28 +54,6 @@ function dailyTrendGate(candles1d: Candle[]) {
     ema200,
     atrPct,
   };
-}
-
-function rsi(values: number[], period: number) {
-  if (values.length < period + 1) return [];
-  const gains: number[] = [];
-  const losses: number[] = [];
-  for (let i = 1; i < values.length; i++) {
-    const diff = values[i] - values[i - 1];
-    gains.push(Math.max(0, diff));
-    losses.push(Math.max(0, -diff));
-  }
-  const avgGain = ema(gains, period);
-  const avgLoss = ema(losses, period);
-  const out: number[] = [];
-  for (let i = 0; i < avgGain.length; i++) {
-    const g = avgGain[i];
-    const l = avgLoss[i];
-    const rs = l === 0 ? 100 : g / l;
-    const val = 100 - 100 / (1 + rs);
-    out.push(val);
-  }
-  return out;
 }
 
 export function evaluatePullbackTrendV1(params: {

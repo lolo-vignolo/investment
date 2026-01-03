@@ -8,8 +8,10 @@ export function lastSwingsFractal(candles: Candle[], left = 2, right = 2) {
   let lastHigh: { price: number; ts: string } | null = null;
   let lastLow: { price: number; ts: string } | null = null;
 
-  const end = candles.length - right - 1; // ✅ deja right velas fuera (no se usan)
-  for (let i = left; i <= end; i++) {
+  // ✅ acá NO recortamos más, ya viene recortado
+  const end = candles.length - right;
+
+  for (let i = left; i < end; i++) {
     const cur = candles[i];
 
     const highsL = candles.slice(i - left, i).every((c) => cur.high > c.high);

@@ -1,4 +1,3 @@
-import { log } from 'console';
 import { MarketDataProvider, MarketData, Timeframe } from '../../types/market';
 
 type PolygonAgg = {
@@ -80,7 +79,6 @@ export class PolygonProvider implements MarketDataProvider {
     // esperamos hasta que salga el más viejo
     const oldest = this.requestTimestamps[0];
     const waitMs = this.windowMs - (now - oldest) + 50; // +50ms buffer
-    console.log(`Throttling PolygonProvider: waiting ${waitMs}ms before next request.`);
 
     await new Promise((r) => setTimeout(r, waitMs));
 
@@ -92,15 +90,25 @@ export class PolygonProvider implements MarketDataProvider {
     symbol: string;
     timeframe: Timeframe;
     limit: number;
+    from_ts?: string;
+    to_ts?: string;
   }): Promise<MarketData> {
     await this.throttle();
 
-    const { symbol, timeframe, limit } = params;
+    const { symbol, timeframe, limit, from_ts, to_ts } = params;
     //adapter for request
     const { multiplier, timespan } = timeframeToPolygon(timeframe);
 
-    const toDate = timeframe === '15m' ? subDaysUTC(new Date(), 0) : subDaysUTC(new Date(), 1);
-    const fromDate = subDaysUTC(toDate, daysForLimit(timeframe, limit));
+    // const toDate = to_ts ? new Date(to_ts) : subDaysUTC(new Date(), 1);
+    const toDate = to_ts
+      ? new Date(to_ts)
+      : timeframe === '15m'
+        ? subDaysUTC(new Date(), 8)
+        : subDaysUTC(new Date(), 1);
+
+    const fromDate = from_ts
+      ? new Date(from_ts)
+      : subDaysUTC(toDate, daysForLimit(timeframe, limit));
 
     const from = yyyyMmDd(fromDate);
     const to = yyyyMmDd(toDate);
@@ -111,13 +119,12 @@ export class PolygonProvider implements MarketDataProvider {
       `?adjusted=true&sort=asc&limit=50000&apiKey=${this.apiKey}`;
 
     const res = await fetch(url);
+
     if (!res.ok) {
       const text = await res.text().catch(() => '');
-      console.log('no funca', text);
 
       throw new Error(`Polygon HTTP ${res.status} for ${symbol} ${timeframe}. ${text}`);
     }
-    console.log('resres', res);
 
     const json = (await res.json()) as PolygonAggsResponse;
     if (json.status !== 'OK') {
@@ -125,6 +132,7 @@ export class PolygonProvider implements MarketDataProvider {
     }
 
     const results = json.results ?? [];
+
     const candles = results
       .map((r) => ({
         ts: toISO(r.t),
@@ -139,5 +147,24 @@ export class PolygonProvider implements MarketDataProvider {
     const sliced = candles.length > limit ? candles.slice(-limit) : candles;
 
     return { symbol, timeframe, candles: sliced };
+  }
+
+  async getMarketSummary(symbol: string): Promise<any> {
+    await this.throttle();
+
+    const url =
+      `${this.baseUrl}/v2/snapshot/locale/us/markets/stocks/tickers/` +
+      `${encodeURIComponent(symbol)}?apiKey=${this.apiKey}`;
+
+    const res = await fetch(url);
+
+    if (!res.ok) {
+      const text = await res.text().catch(() => '');
+
+      throw new Error(`Polygon HTTP ${res.status} for market summary ${symbol}. ${text}`);
+    }
+
+    const json = await res.json();
+    return json;
   }
 }

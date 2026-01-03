@@ -1,204 +1,257 @@
 import {
-  BacktestParams,
+  BacktestRunParams,
   BacktestRunResult,
   BacktestTrade,
-  ExecutionParams,
+  Side,
 } from '../../types/backtestTypes';
-import { Candle } from '../../types/market';
+import { IntradayStrategyId } from '../../types/intraday/dto.intraday';
+import { Candle, MarketDataProvider } from '../../types/market';
 import { buildIntradayAssessment } from '../builders/buildIntradayAssessment';
 import { buildMarketContext15m } from '../builders/buildMarketContext15m';
 import { evaluateIntradayBreakout15m } from '../intraday/evaluators/intradayBreakout15m';
 import { evaluateIntradayPullback15m } from '../intraday/evaluators/intradayPullback15m';
 import { evaluateIntradayTrend15m } from '../intraday/evaluators/intradayTrend15m';
 
-function bpsToPct(bps: number) {
-  return bps / 10_000;
+function sliceByTime(candles: Candle[], from_ts?: string, to_ts?: string) {
+  return candles.filter((c) => {
+    if (from_ts && c.ts < from_ts) return false;
+    if (to_ts && c.ts > to_ts) return false;
+    return true;
+  });
 }
 
-function inferDirection(entry: number, target: number): 'LONG' | 'SHORT' {
+function inferSide(strategy: IntradayStrategyId, assessment: any): Side {
+  // básico: si target > entry => LONG, si target < entry => SHORT
+  const entry = assessment.entry.last_price;
+  const target = assessment.reward.target_level;
   return target >= entry ? 'LONG' : 'SHORT';
 }
 
-function applyEntryCosts(price: number, side: 'BUY' | 'SELL', exec: ExecutionParams): number {
-  const spreadPct = bpsToPct(exec.spread_bps);
-  const slipPct = bpsToPct(exec.entry_slippage_bps);
-  const feesPct = bpsToPct(exec.fees_bps);
+function exitSimulation15m(params: {
+  candlesAfterEntry: Candle[];
+  side: Side;
+  entryPrice: number;
+  stopPrice: number;
+  targetPrice: number;
+}): { exit_ts: string; exit_price: number; outcome: 'WIN' | 'LOSS' | 'FLAT' } {
+  const { candlesAfterEntry, side, entryPrice, stopPrice, targetPrice } = params;
 
-  const spreadHalf = spreadPct / 2;
-
-  if (side === 'BUY') return price * (1 + spreadHalf + slipPct + feesPct);
-  return price * (1 - spreadHalf - slipPct - feesPct);
-}
-
-function applyStopSlippage(stopPrice: number, direction: 'LONG' | 'SHORT', exec: ExecutionParams) {
-  const stopSlip = bpsToPct(exec.stop_slippage_bps);
-  return direction === 'LONG' ? stopPrice * (1 - stopSlip) : stopPrice * (1 + stopSlip);
-}
-
-function withinTradeStopOrTarget(
-  candle: Candle,
-  direction: 'LONG' | 'SHORT',
-  stop: number,
-  target: number,
-) {
-  if (direction === 'LONG') {
-    return { hitStop: candle.low <= stop, hitTarget: candle.high >= target };
-  }
-  return { hitStop: candle.high >= stop, hitTarget: candle.low <= target };
-}
-
-// Conservador: si ambos tocan misma vela, asumimos STOP primero.
-function resolveIfBothHit() {
-  return { exit_reason: 'STOP' as const };
-}
-
-export function runBacktestIntraday(params: BacktestParams): BacktestRunResult {
-  const {
-    symbol,
-    candles15m,
-    strategies,
-    execution_params,
-    startIndex = 140,
-    endIndex = candles15m.length - 2,
-    maxBarsInTrade = 16,
-    minScore = 0,
-  } = params;
-
-  const trades: BacktestTrade[] = [];
-
-  if (!candles15m?.length || candles15m.length < startIndex + 5) {
-    return { symbol, trades: [] };
-  }
-
-  for (let i = startIndex; i <= Math.min(endIndex, candles15m.length - 2); i++) {
-    const window = candles15m.slice(0, i + 1);
-    const lastC = window[window.length - 1];
-
-    const ctx = buildMarketContext15m({ candles: window, expectedLimit: 200 });
-
-    for (const strategy of strategies) {
-      const ev =
-        strategy === 'INTRADAY_BREAKOUT'
-          ? evaluateIntradayBreakout15m(window, ctx)
-          : strategy === 'INTRADAY_PULLBACK'
-            ? evaluateIntradayPullback15m(window, ctx)
-            : evaluateIntradayTrend15m(window, ctx);
-
-      if (!ev.ok) continue;
-
-      const { assessment, score } = buildIntradayAssessment({
-        strategy_id: strategy,
-        candles15m: window,
-        key_levels: {
-          reference_level: null,
-          invalidation_level: ev.key_levels.invalidation_level ?? null,
-          support: ev.key_levels.support ?? null,
-          resistance: ev.key_levels.resistance ?? null,
-          target_level: ev.key_levels.target_level ?? null,
-          units: 'PRICE',
-        } as any,
-        context: {
-          vwap: ctx.vwap,
-          rvol20: ctx.rvol20,
-          regime: ctx.regime,
-        },
-        execution_params,
-      });
-
-      if (assessment.verdict.setup_state !== 'VALID') continue;
-      if (score.total < minScore) continue;
-
-      const entryClose = lastC.close;
-      const invalidation = assessment.risk.invalidation_level;
-      const target = assessment.reward.target_level;
-
-      if (invalidation == null || target == null) continue;
-
-      const direction = inferDirection(entryClose, target);
-      const side = direction === 'LONG' ? 'BUY' : 'SELL';
-
-      const entryPrice = applyEntryCosts(entryClose, side, execution_params);
-      const stopPrice = applyStopSlippage(invalidation, direction, execution_params);
-      const targetPrice = target;
-
-      const stopAbs = Math.abs(entryPrice - stopPrice);
-      const rewardAbs = Math.abs(targetPrice - entryPrice);
-
-      const rr_theoretical = stopAbs > 0 ? rewardAbs / stopAbs : 0;
-      const rr_after_costs = rr_theoretical;
-
-      // forward sim
-      let exit_reason: 'STOP' | 'TARGET' | 'TIMEOUT' = 'TIMEOUT';
-      let exit_price = entryClose;
-      let exit_ts = lastC.ts;
-      let bars_held = 0;
-
-      const forwardEnd = Math.min(candles15m.length - 1, i + maxBarsInTrade);
-
-      for (let j = i + 1; j <= forwardEnd; j++) {
-        const c = candles15m[j];
-        bars_held++;
-
-        const { hitStop, hitTarget } = withinTradeStopOrTarget(
-          c,
-          direction,
-          stopPrice,
-          targetPrice,
-        );
-
-        if (hitStop && hitTarget) {
-          exit_reason = resolveIfBothHit().exit_reason;
-          exit_price = stopPrice;
-          exit_ts = c.ts;
-          break;
-        }
-
-        if (hitStop) {
-          exit_reason = 'STOP';
-          exit_price = stopPrice;
-          exit_ts = c.ts;
-          break;
-        }
-
-        if (hitTarget) {
-          exit_reason = 'TARGET';
-          exit_price = targetPrice;
-          exit_ts = c.ts;
-          break;
-        }
-
-        // timeout progression: track close
-        exit_price = c.close;
-        exit_ts = c.ts;
-      }
-
-      const pnl_abs = direction === 'LONG' ? exit_price - entryPrice : entryPrice - exit_price;
-
-      const pnl_r = stopAbs > 0 ? pnl_abs / stopAbs : 0;
-
-      trades.push({
-        symbol,
-        strategy_id: strategy,
-        entry_ts: lastC.ts,
-        exit_ts,
-        direction,
-        entry_price: entryPrice,
-        stop_price: stopPrice,
-        target_price: targetPrice,
-        exit_price,
-        exit_reason,
-        rr_theoretical,
-        rr_after_costs,
-        pnl_r,
-        bars_held,
-        score: score.total,
-        notes: assessment.verdict.notes,
-      });
-
-      // 1 trade máximo por candle
-      break;
+  for (const c of candlesAfterEntry) {
+    // Orden de chequeo conservador:
+    // LONG: primero stop (low), luego target (high)
+    // SHORT: primero stop (high), luego target (low)
+    if (side === 'LONG') {
+      if (c.low <= stopPrice) return { exit_ts: c.ts, exit_price: stopPrice, outcome: 'LOSS' };
+      if (c.high >= targetPrice) return { exit_ts: c.ts, exit_price: targetPrice, outcome: 'WIN' };
+    } else {
+      if (c.high >= stopPrice) return { exit_ts: c.ts, exit_price: stopPrice, outcome: 'LOSS' };
+      if (c.low <= targetPrice) return { exit_ts: c.ts, exit_price: targetPrice, outcome: 'WIN' };
     }
   }
 
-  return { symbol, trades };
+  // si no tocó nada, cerramos al último close
+  const last = candlesAfterEntry[candlesAfterEntry.length - 1];
+  if (!last) return { exit_ts: '', exit_price: entryPrice, outcome: 'FLAT' };
+
+  return { exit_ts: last.ts, exit_price: last.close, outcome: 'FLAT' };
+}
+
+function calcRMultiple(params: {
+  side: Side;
+  entryPrice: number;
+  stopPrice: number;
+  exitPrice: number;
+}): number {
+  const { side, entryPrice, stopPrice, exitPrice } = params;
+  const risk = Math.abs(entryPrice - stopPrice);
+  if (risk <= 0) return 0;
+
+  const pnl = side === 'LONG' ? exitPrice - entryPrice : entryPrice - exitPrice;
+  return pnl / risk;
+}
+
+export async function runBacktestIntraday15m(
+  provider: MarketDataProvider,
+  params: BacktestRunParams,
+): Promise<BacktestRunResult> {
+  const trades: BacktestTrade[] = [];
+
+  const maxTradesPerDay = params.max_trades_per_day ?? 5;
+  const maxLossRPerDay = params.max_loss_r_per_day ?? -2;
+  const cooldownCandles = params.cooldown_candles_after_stop ?? 2;
+
+  for (const symbol of params.symbols) {
+    const md = await provider.getCandles({
+      symbol,
+      timeframe: '15m',
+      limit: 50000,
+      from_ts: params.from_ts,
+      to_ts: params.to_ts,
+    });
+    const candles = sliceByTime(md.candles, params.from_ts, params.to_ts);
+
+    if (candles.length < 200) continue;
+
+    let tradesToday = 0;
+    let lossRToday = 0;
+    let cooldownIndexUntil = -1;
+    let currentDay = candles[0].ts.slice(0, 10);
+
+    for (let i = 200; i < candles.length - 1; i++) {
+      const day = candles[i].ts.slice(0, 10);
+      if (day !== currentDay) {
+        currentDay = day;
+        tradesToday = 0;
+        lossRToday = 0;
+        cooldownIndexUntil = -1;
+      }
+
+      if (i <= cooldownIndexUntil) continue;
+      if (tradesToday >= maxTradesPerDay) continue;
+      if (lossRToday <= maxLossRPerDay) continue;
+
+      const window = candles.slice(0, i + 1); // ✅ sólo hasta "ahora"
+      const ctx = buildMarketContext15m({
+        candles: window,
+        expectedLimit: 200 as any,
+        strategy: 'INTRADAY',
+        isRth: () => true,
+      });
+
+      for (const strategy of params.strategies) {
+        let ev: any = null;
+
+        if (strategy === 'INTRADAY_BREAKOUT') ev = evaluateIntradayBreakout15m(window, ctx);
+        else if (strategy === 'INTRADAY_PULLBACK') ev = evaluateIntradayPullback15m(window, ctx);
+        else if (strategy === 'INTRADAY_TREND') ev = evaluateIntradayTrend15m(window, ctx);
+
+        if (!ev || !ev.ok) continue;
+
+        const { assessment, score } = buildIntradayAssessment({
+          strategy_id: strategy,
+          candles15m: window,
+          key_levels: {
+            reference_level: null,
+            invalidation_level: ev.key_levels.invalidation_level ?? null,
+            support: ev.key_levels?.support ?? null,
+            resistance: ev.key_levels?.resistance ?? null,
+            target_level: ev.key_levels.target_level ?? null,
+            units: 'PRICE',
+          } as any,
+          capital_usd: params.capital_usd,
+          risk_budget_pct: params.risk_budget_pct,
+          context: {
+            vwap: ctx.vwap,
+            rvol20: ctx.rvol20,
+            regime: ctx.regime,
+          },
+          execution_params: params.execution_params,
+        });
+
+        if (assessment.verdict.setup_state !== 'VALID') continue;
+
+        // ✅ entry ocurre en la próxima vela (evita lookahead)
+        const entryCandle = candles[i + 1];
+        if (!entryCandle) continue;
+
+        const side = inferSide(strategy, assessment);
+
+        const entryPrice = entryCandle.open; // entry realista: open siguiente vela
+        const stopPrice = assessment.risk.invalidation_level;
+        const targetPrice = assessment.reward.target_level;
+
+        const sim = exitSimulation15m({
+          candlesAfterEntry: candles.slice(i + 1),
+          side,
+          entryPrice,
+          stopPrice,
+          targetPrice,
+        });
+
+        const rMultiple = calcRMultiple({
+          side,
+          entryPrice,
+          stopPrice,
+          exitPrice: sim.exit_price,
+        });
+
+        // pnl absoluto usando sizing_hint (si existe)
+        const stopAbs = Math.abs(entryPrice - stopPrice);
+        const maxLoss = (params.capital_usd * params.risk_budget_pct) / 100;
+        const qty = stopAbs > 0 ? Math.floor(maxLoss / stopAbs) : 0;
+
+        const pnlAbs =
+          qty * (side === 'LONG' ? sim.exit_price - entryPrice : entryPrice - sim.exit_price);
+
+        trades.push({
+          symbol,
+          strategy_id: strategy,
+          side,
+          entry_ts: entryCandle.ts,
+          entry_price: entryPrice,
+          stop_price: stopPrice,
+          target_price: targetPrice,
+          exit_ts: sim.exit_ts,
+          exit_price: sim.exit_price,
+          outcome: sim.outcome,
+          r_multiple: rMultiple,
+          pnl_abs: pnlAbs,
+          meta: {
+            score: score.total,
+            rr: assessment.rr.rr_ratio,
+            rr_after_costs: assessment.rr_after_costs?.rr_ratio,
+            gap_filter_applied: ctx.daily?.gap_pct != null,
+          },
+        });
+
+        tradesToday += 1;
+
+        if (sim.outcome === 'LOSS') {
+          lossRToday += rMultiple; // negativo
+          cooldownIndexUntil = i + cooldownCandles;
+        }
+
+        // ✅ una trade por estrategia por candle (evita spam)
+        break;
+      }
+    }
+  }
+
+  // equity curve simple
+  let equity = params.capital_usd;
+  let peak = equity;
+
+  const equity_curve: Array<{ ts: string; equity: number; dd_pct: number }> = [];
+  const sorted = [...trades].sort((a, b) => a.exit_ts.localeCompare(b.exit_ts));
+
+  for (const t of sorted) {
+    equity += t.pnl_abs;
+    peak = Math.max(peak, equity);
+    const dd_pct = peak > 0 ? (equity - peak) / peak : 0;
+    equity_curve.push({ ts: t.exit_ts, equity, dd_pct });
+  }
+
+  // --- DEBUG: trades por estrategia ---
+  const byStrategy = sorted.reduce(
+    (acc, t) => {
+      acc[t.strategy_id] = (acc[t.strategy_id] ?? 0) + 1;
+      return acc;
+    },
+    {} as Record<string, number>,
+  );
+
+  console.log('Trades by strategy:', byStrategy);
+
+  // --- DEBUG: trades por símbolo ---
+  const bySymbol = sorted.reduce(
+    (acc, t) => {
+      acc[t.symbol] = (acc[t.symbol] ?? 0) + 1;
+      return acc;
+    },
+    {} as Record<string, number>,
+  );
+
+  console.log('Trades by symbol:', bySymbol);
+
+  return { params, trades: sorted, equity_curve };
 }

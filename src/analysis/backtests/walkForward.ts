@@ -1,84 +1,68 @@
-import { BacktestTrade, ExecutionParams } from '../../types/backtestTypes';
-import { IntradayStrategyId } from '../../types/dto.intraday';
-import { Candle } from '../../types/market';
-import { runBacktestIntraday } from './engine';
-import { BacktestMetrics, computeMetrics } from './metrics';
+import { BacktestRunParams, BacktestRunResult } from '../../types/backtestTypes';
+import { MarketDataProvider } from '../../types/market';
+import { runBacktestIntraday15m } from './engine';
+import { computeMetrics } from './metrics';
 
-export type WalkForwardWindowResult = {
-  symbol: string;
+export type WalkForwardWindow = {
+  train_from: string;
+  train_to: string;
+  test_from: string;
+  test_to: string;
+};
+
+export type WalkForwardResult = Array<{
+  window: WalkForwardWindow;
+  test: BacktestRunResult;
+  metrics: ReturnType<typeof computeMetrics>;
+}>;
+
+function addDaysISO(dateISO: string, days: number) {
+  const d = new Date(dateISO);
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString();
+}
+
+export async function runWalkForward(params: {
+  provider: MarketDataProvider;
+  base: BacktestRunParams;
+
+  // ventanas simples por días (ej: train 60d, test 20d)
+  train_days: number;
+  test_days: number;
+
   start_ts: string;
   end_ts: string;
-  trades: BacktestTrade[];
-  metrics: BacktestMetrics;
-};
+}): Promise<WalkForwardResult> {
+  const { provider, base, train_days, test_days, start_ts, end_ts } = params;
 
-export type WalkForwardParams = {
-  symbol: string;
-  candles15m: Candle[];
-  strategies: IntradayStrategyId[];
+  const out: WalkForwardResult = [];
 
-  trainDays?: number;
-  testDays?: number;
-  rollDays?: number;
+  let cursor = start_ts;
 
-  candlesPerDayApprox?: number;
+  while (cursor < end_ts) {
+    const train_from = cursor;
+    const train_to = addDaysISO(cursor, train_days);
+    const test_from = train_to;
+    const test_to = addDaysISO(test_from, test_days);
 
-  execution_params: ExecutionParams;
-  maxBarsInTrade?: number;
-  minScore?: number;
-};
+    if (test_from >= end_ts) break;
 
-export function walkForwardIntraday(params: WalkForwardParams): WalkForwardWindowResult[] {
-  const {
-    symbol,
-    candles15m,
-    strategies,
-    trainDays = 60,
-    testDays = 20,
-    rollDays = 20,
-    candlesPerDayApprox = 26,
-    execution_params,
-    maxBarsInTrade = 16,
-    minScore = 0,
-  } = params;
-
-  const trainBars = trainDays * candlesPerDayApprox;
-  const testBars = testDays * candlesPerDayApprox;
-  const rollBars = rollDays * candlesPerDayApprox;
-
-  const results: WalkForwardWindowResult[] = [];
-
-  let start = trainBars;
-
-  while (start + testBars < candles15m.length - 2) {
-    const testStart = start;
-    const testEnd = Math.min(candles15m.length - 2, testStart + testBars);
-
-    const slice = candles15m.slice(0, testEnd);
-
-    const { trades } = runBacktestIntraday({
-      symbol,
-      candles15m: slice,
-      strategies,
-      startIndex: testStart,
-      endIndex: testEnd,
-      execution_params,
-      maxBarsInTrade,
-      minScore,
+    const testRun = await runBacktestIntraday15m(provider, {
+      ...base,
+      from_ts: test_from,
+      to_ts: test_to,
     });
 
-    const metrics = computeMetrics(trades);
+    const metrics = computeMetrics(testRun.trades, testRun.equity_curve);
 
-    results.push({
-      symbol,
-      start_ts: candles15m[testStart]?.ts ?? '',
-      end_ts: candles15m[testEnd]?.ts ?? '',
-      trades,
+    out.push({
+      window: { train_from, train_to, test_from, test_to },
+      test: testRun,
       metrics,
     });
 
-    start += rollBars;
+    cursor = test_to;
   }
 
-  return results;
+  return out;
 }

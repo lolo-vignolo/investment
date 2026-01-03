@@ -1,4 +1,4 @@
-import { Regime } from '../../types/intradayContext';
+import { Regime } from '../../types/intraday/intradayContext';
 
 export function detectRegime15m(params: {
   price: number;

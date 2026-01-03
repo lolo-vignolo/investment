@@ -139,3 +139,49 @@ export function atrEma(candles: Candle[], period = 14): number[] {
   if (tr.length === 0) return [];
   return ema(tr, period);
 }
+
+// RSI rápido (mismo estilo que ya usabas)
+
+const EPS = 1e-12;
+
+export function rsi(values: number[], period: number): number[] {
+  const n = values.length;
+  if (n < period + 1) return Array(n).fill(NaN);
+
+  const out = Array(n).fill(NaN);
+
+  let gainSum = 0;
+  let lossSum = 0;
+
+  for (let i = 1; i <= period; i++) {
+    const diff = values[i] - values[i - 1];
+    gainSum += Math.max(0, diff);
+    lossSum += Math.max(0, -diff);
+  }
+
+  let avgGain = gainSum / period;
+  let avgLoss = lossSum / period;
+
+  out[period] = calcRsi(avgGain, avgLoss);
+
+  for (let i = period + 1; i < n; i++) {
+    const diff = values[i] - values[i - 1];
+    const gain = Math.max(0, diff);
+    const loss = Math.max(0, -diff);
+
+    avgGain = (avgGain * (period - 1) + gain) / period;
+    avgLoss = (avgLoss * (period - 1) + loss) / period;
+
+    out[i] = calcRsi(avgGain, avgLoss);
+  }
+
+  return out;
+}
+
+function calcRsi(avgGain: number, avgLoss: number): number {
+  if (avgLoss < EPS) return avgGain < EPS ? 50 : 100;
+  if (avgGain < EPS) return 0;
+
+  const rs = avgGain / avgLoss;
+  return clamp(100 - 100 / (1 + rs), 0, 100);
+}

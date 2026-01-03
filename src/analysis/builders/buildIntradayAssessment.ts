@@ -3,28 +3,10 @@ import {
   IntradayAssessment,
   TradeabilityScore,
   IntradayStrategyId,
-} from '../../types/dto.intraday';
+} from '../../types/intraday/dto.intraday';
+import { Regime } from '../../types/intraday/intradayContext';
 import { Candle } from '../../types/market';
 import { clamp, last, pct, pctResistance, atrWilder, ema } from '../indicators';
-
-function lastSwingsFractal(candles: Candle[], left = 2, right = 2) {
-  let lastHigh: { price: number; ts: string } | null = null;
-  let lastLow: { price: number; ts: string } | null = null;
-
-  for (let i = left; i < candles.length - right; i++) {
-    const cur = candles[i];
-    const highsL = candles.slice(i - left, i).every((c) => cur.high > c.high);
-    const highsR = candles.slice(i + 1, i + 1 + right).every((c) => cur.high > c.high);
-
-    const lowsL = candles.slice(i - left, i).every((c) => cur.low < c.low);
-    const lowsR = candles.slice(i + 1, i + 1 + right).every((c) => cur.low < c.low);
-
-    if (highsL && highsR) lastHigh = { price: cur.high, ts: cur.ts };
-    if (lowsL && lowsR) lastLow = { price: cur.low, ts: cur.ts };
-  }
-
-  return { lastHigh, lastLow };
-}
 
 type BuildParams = {
   strategy_id: IntradayStrategyId; // ✅ intraday ids
@@ -43,7 +25,7 @@ type BuildParams = {
   context?: {
     vwap?: number | null;
     rvol20?: number | null;
-    regime?: string;
+    regime?: Regime;
   };
 
   execution_params?: {
@@ -52,13 +34,19 @@ type BuildParams = {
     stop_slippage_bps?: number;
     fees_bps?: number;
   };
+
+  direction?: 'LONG' | 'SHORT';
 };
+
+function applyBps(price: number, bps: number, sign: 1 | -1): number {
+  return price * (1 + (bps / 10_000) * sign);
+}
 
 export function buildIntradayAssessment(params: BuildParams): {
   assessment: IntradayAssessment;
   score: TradeabilityScore;
 } {
-  const { strategy_id, candles15m, key_levels, context } = params;
+  const { strategy_id, candles15m, key_levels, context, direction } = params;
 
   if (candles15m.length < 80) throw new Error('Intraday assessment requiere >= 80 velas 15m');
 
@@ -164,35 +152,32 @@ export function buildIntradayAssessment(params: BuildParams): {
   // ✅ Execution realism (spread/slippage/fees)
   // -----------------------------
   const exec = params.execution_params ?? {};
-  const spread_bps = exec.spread_bps ?? 2;
-  const entry_slippage_bps = exec.entry_slippage_bps ?? 3;
-  const stop_slippage_bps = exec.stop_slippage_bps ?? 5;
-  const fees_bps = exec.fees_bps ?? 1;
+  const spread_bps = exec.spread_bps ?? 0;
+  const entry_slippage_bps = exec.entry_slippage_bps ?? 0;
+  const stop_slippage_bps = exec.stop_slippage_bps ?? 0;
+  const fees_bps = exec.fees_bps ?? 0;
 
-  const toPct = (bps: number) => bps / 10_000;
+  const entryCostsBps = spread_bps / 2 + entry_slippage_bps + fees_bps;
+  const stopCostsBps = spread_bps / 2 + stop_slippage_bps + fees_bps;
+  const targetCostsBps = spread_bps / 2 + fees_bps;
 
-  // estimate entry worse (both sides: spread/2 + entry slippage + fees)
-  const entryPenaltyPct = toPct(spread_bps / 2 + entry_slippage_bps + fees_bps);
+  // LONG: entry worse ↑, stop worse ↓, target worse ↓
+  // SHORT: entry worse ↓, stop worse ↑, target worse ↑
+  const dir: 'LONG' | 'SHORT' = direction ?? (targetLevel >= price ? 'LONG' : 'SHORT');
 
-  // estimate stop worse (spread/2 + stop slippage + fees)
-  const stopPenaltyPct = toPct(spread_bps / 2 + stop_slippage_bps + fees_bps);
+  const entrySign: 1 | -1 = dir === 'LONG' ? +1 : -1;
+  const stopSign: 1 | -1 = dir === 'LONG' ? -1 : +1;
+  const targetSign: 1 | -1 = dir === 'LONG' ? -1 : +1;
 
-  // estimate target worse (spread/2 + fees)
-  const targetPenaltyPct = toPct(spread_bps / 2 + fees_bps);
+  const entry_price_estimate = applyBps(price, entryCostsBps, entrySign);
+  const stop_fill_estimate = applyBps(invalidation, stopCostsBps, stopSign);
+  const target_fill_estimate = applyBps(targetLevel, targetCostsBps, targetSign);
 
-  const entry_price_estimate = price * (1 + entryPenaltyPct);
+  const stop_abs_after_costs = Math.abs(entry_price_estimate - stop_fill_estimate);
+  const reward_abs_after_costs = Math.abs(target_fill_estimate - entry_price_estimate);
 
-  // stop: for simplicity, assume long-like fill worse.
-  // si querés direction-aware lo hacemos después.
-  const stop_fill_estimate = invalidation * (1 - stopPenaltyPct);
-
-  const target_fill_estimate = targetLevel * (1 - targetPenaltyPct);
-
-  const stopAbsAfterCosts = Math.abs(entry_price_estimate - stop_fill_estimate);
-  const rewardAbsAfterCosts = Math.abs(target_fill_estimate - entry_price_estimate);
-
-  const rrAfter = stopAbsAfterCosts > 0 ? rewardAbsAfterCosts / stopAbsAfterCosts : 0;
-  const rr_after_bucket = rrAfter >= 2.0 ? 'GOOD' : rrAfter >= 1.5 ? 'OK' : 'LOW';
+  const rr_after = stop_abs_after_costs > 0 ? reward_abs_after_costs / stop_abs_after_costs : 0;
+  const rr_after_bucket = rr_after >= 2.0 ? 'GOOD' : rr_after >= 1.5 ? 'OK' : 'LOW';
 
   //------
 
@@ -217,6 +202,9 @@ export function buildIntradayAssessment(params: BuildParams): {
 
   let setup_state: IntradayAssessment['verdict']['setup_state'] = 'VALID';
 
+  notes.push(
+    `Execution estimates (${direction}): entry=${entry_price_estimate.toFixed(4)}, stopFill=${stop_fill_estimate.toFixed(4)}, targetFill=${target_fill_estimate.toFixed(4)}, rr_after_costs=${rr_after.toFixed(2)}`,
+  );
   if (stopPct < MIN_STOP_PCT) {
     setup_state = 'INVALID';
     reason_codes.push('STOP_TOO_TIGHT');
@@ -231,10 +219,10 @@ export function buildIntradayAssessment(params: BuildParams): {
     notes.push(`Stop demasiado amplio (${(stopPct * 100).toFixed(2)}% > 1.20%).`);
   }
 
-  if (rr < MIN_RR_OK) {
+  if (rr_after < MIN_RR_OK) {
     setup_state = 'INVALID';
-    reason_codes.push('RR_TOO_LOW');
-    notes.push(`RR bajo (${rr.toFixed(2)} < 1.50).`);
+    reason_codes.push('RR_TOO_LOW_AFTER_COSTS');
+    notes.push(`RR after-costs bajo (${rr_after.toFixed(2)} < 1.50).`);
   }
 
   if (setup_state !== 'INVALID') {
@@ -255,10 +243,10 @@ export function buildIntradayAssessment(params: BuildParams): {
   const room = 100 * clamp(rewardPct / (MIN_ROOM_PCT * 2), 0, 1);
   const risk = 100 * (1 - clamp(stopPct / (MAX_STOP_PCT * 2), 0, 1));
 
-  // ✅ total base
-  let total = Math.round(0.4 * location + 0.35 * room + 0.25 * risk);
+  // total base (sin round)
+  let total = 0.4 * location + 0.35 * room + 0.25 * risk;
 
-  // ✅ penalizaciones multiplicativas (soft penalties)
+  // penalizaciones
   if (context) {
     if (context.regime === 'RANGE') {
       total *= 0.8;
@@ -279,7 +267,7 @@ export function buildIntradayAssessment(params: BuildParams): {
     }
   }
 
-  // ✅ clamp final + redondeo
+  // clamp + round final
   total = Math.round(Math.max(0, Math.min(100, total)));
 
   const assessment: IntradayAssessment = {
@@ -325,7 +313,7 @@ export function buildIntradayAssessment(params: BuildParams): {
       target_fill_estimate,
     },
     rr_after_costs: {
-      rr_ratio: rrAfter,
+      rr_ratio: rr_after,
       rr_bucket: rr_after_bucket,
     },
   };

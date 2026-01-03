@@ -1,84 +1,59 @@
-import { IntradayStrategyId } from './dto.intraday';
-import { Candle } from './market';
+import { Candle } from '../types/market';
+import { IntradayStrategyId } from './intraday/dto.intraday';
 
-export type Trade = {
-  symbol: string;
-  strategy: string;
-  entry_ts: string;
-  exit_ts: string;
-  entry_price: number;
-  exit_price: number;
-  pnl_abs: number;
-  pnl_pct: number;
-  r_multiple: number;
-  outcome: 'WIN' | 'LOSS' | 'BREAKEVEN';
-};
-
-export type BacktestMetrics = {
-  trades: number;
-  win_rate: number;
-  avg_r: number;
-  expectancy_r: number;
-  profit_factor: number;
-  max_drawdown_r: number;
-  sharpe_like: number;
-  avg_duration_min: number;
-};
-
-export type ExecutionParams = {
-  spread_bps: number;
-  entry_slippage_bps: number;
-  stop_slippage_bps: number;
-  fees_bps: number;
-};
-
-export type BacktestParams = {
-  symbol: string;
-  candles15m: Candle[];
-  strategies: IntradayStrategyId[];
-
-  // ventana de evaluación
-  startIndex?: number; // default: 140
-  endIndex?: number; // default: candles.length - 2
-
-  // salida
-  maxBarsInTrade?: number; // default: 16 (4h)
-
-  // ejecución realista
-  execution_params: ExecutionParams;
-
-  // filtros (opcional)
-  minScore?: number; // ej. 70
-};
+export type Side = 'LONG' | 'SHORT';
 
 export type BacktestTrade = {
   symbol: string;
   strategy_id: IntradayStrategyId;
 
+  side: Side;
+
   entry_ts: string;
-  exit_ts: string;
-
-  direction: 'LONG' | 'SHORT';
-
   entry_price: number;
+
   stop_price: number;
   target_price: number;
 
+  exit_ts: string;
   exit_price: number;
-  exit_reason: 'STOP' | 'TARGET' | 'TIMEOUT';
 
-  rr_theoretical: number;
-  rr_after_costs: number;
+  outcome: 'WIN' | 'LOSS' | 'FLAT';
+  r_multiple: number; // profit / risk
+  pnl_abs: number;
 
-  pnl_r: number; // PnL en unidades R
-  bars_held: number;
+  meta?: {
+    score?: number;
+    rr?: number;
+    rr_after_costs?: number;
+    gap_filter_applied?: boolean;
+  };
+};
+export type BacktestRunParams = {
+  symbols: string[];
+  strategies: readonly IntradayStrategyId[];
+  timeframe: '15m';
 
-  score: number;
+  execution_params?: {
+    spread_bps?: number;
+    entry_slippage_bps?: number;
+    stop_slippage_bps?: number;
+    fees_bps?: number;
+  };
 
-  notes?: string[];
+  capital_usd: number;
+  risk_budget_pct: number;
+
+  max_trades_per_day?: number;
+  max_loss_r_per_day?: number;
+  cooldown_candles_after_stop?: number;
+
+  from_ts?: string;
+  to_ts?: string;
 };
 
 export type BacktestRunResult = {
-  symbol: string;
+  params: BacktestRunParams;
   trades: BacktestTrade[];
+  equity_curve: Array<{ ts: string; equity: number; dd_pct: number }>;
 };

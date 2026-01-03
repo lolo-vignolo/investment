@@ -1,3 +1,5 @@
+import { DataHealthCheck } from '../dataHealthCheck.types';
+
 export type TimeframeIntraday = '15m';
 export type IntradayStrategyId = 'INTRADAY_TREND' | 'INTRADAY_PULLBACK' | 'INTRADAY_BREAKOUT';
 
@@ -16,6 +18,12 @@ export interface IntradayRunRequest {
     // solo tuyo
     capital_usd?: number;
     risk_budget_pct?: number;
+
+    risk_controls?: {
+      max_trades_per_day?: number;
+      max_loss_r_per_day?: number;
+      cooldown_candles_after_stop?: number;
+    };
   };
 }
 
@@ -143,7 +151,17 @@ export interface IntradayRunResponse {
       intraday_signal_id?: string;
       failed_reasons?: string[];
     }>;
-    data_health?: { provider: 'mock' | 'polygon'; missing_candles_15m?: number };
+    data_health?: {
+      provider: 'mock' | 'polygon';
+      level?: DataHealthCheck['level'];
+      completeness_pct?: number;
+      warnings?: string[];
+      missing_candles_15m?: number;
+      missing_volume_candles_15m?: number;
+      missing_volume_pct?: number;
+    };
   }>;
   errors: Array<{ symbol?: string; type: string; message: string }>;
 }
+
+export type TradeDirection = 'LONG' | 'SHORT';

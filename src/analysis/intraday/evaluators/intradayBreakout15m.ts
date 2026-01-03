@@ -1,39 +1,38 @@
 import { applyTimeAndGapFilters15m } from '../../../domain/utils/intradayTimeFilters';
 import { highestHigh, lowestLow } from '../../../domain/utils/prices';
-import { MarketContext15m } from '../../../types/intradayContext';
+import { IntradayEvalResult } from '../../../types/intraday/intradayBreakout15m.types';
+import { MarketContext15m } from '../../../types/intraday/intradayContext';
 import { Candle } from '../../../types/market';
 import { atrWilder } from '../../indicators';
-
-export type IntradayKeyLevels = {
-  entry_reference: number | null;
-  invalidation_level: number | null;
-  target_level: number | null;
-  support?: number | null;
-  resistance?: number | null;
-
-  units: 'PRICE';
-};
-
-export type IntradayEvalResult = {
-  ok: boolean;
-  failed_reasons: string[];
-  key_levels: IntradayKeyLevels;
-  evidence?: any;
-};
 
 export function evaluateIntradayBreakout15m(
   c15: Candle[],
   ctx: MarketContext15m,
 ): IntradayEvalResult {
   const failed: string[] = [];
-  const tg = applyTimeAndGapFilters15m(ctx);
-  if (!tg.ok) failed.push(...tg.failed_reasons);
+  //   const tg = applyTimeAndGapFilters15m(ctx);
+  //   if (!tg.ok) failed.push(...tg.failed_reasons);
+
   if (c15.length < 80) failed.push('Datos insuficientes 15m (>=80)');
   if (ctx.data_health.missing_volume_candles > 0) failed.push('Faltan volúmenes en velas (15m)');
+  // -----------------------------
+  if (failed.length) {
+    console.log('[BREAKOUT FAIL]', {
+      symbol: 'unknown',
+      ts: ctx.as_of_ts,
+      failed,
+      regime: ctx.regime,
+      rvol20: ctx.rvol20,
+      vwap: ctx.vwap,
+    });
+  }
+
   if (failed.length) {
     return {
       ok: false,
       failed_reasons: failed,
+      direction: 'LONG',
+      evidence: { ctx },
       key_levels: {
         entry_reference: null,
         invalidation_level: null,
@@ -51,6 +50,8 @@ export function evaluateIntradayBreakout15m(
     return {
       ok: false,
       failed_reasons: failed,
+      direction: 'LONG',
+
       key_levels: {
         entry_reference: null,
         invalidation_level: null,
@@ -95,12 +96,12 @@ export function evaluateIntradayBreakout15m(
 
   if (!upBreak && !downBreak) failed.push('No hay ruptura confirmada (15m)');
 
-  const direction = upBreak ? 'UP' : downBreak ? 'DOWN' : null;
+  const direction = upBreak ? 'LONG' : downBreak ? 'SHORT' : null;
 
-  if (direction === 'UP' && ctx.vwap != null && price < ctx.vwap) {
+  if (direction === 'LONG' && ctx.vwap != null && price < ctx.vwap) {
     failed.push('Breakout UP pero debajo de VWAP');
   }
-  if (direction === 'DOWN' && ctx.vwap != null && price > ctx.vwap) {
+  if (direction === 'SHORT' && ctx.vwap != null && price > ctx.vwap) {
     failed.push('Breakout DOWN pero encima de VWAP');
   }
 
@@ -108,6 +109,7 @@ export function evaluateIntradayBreakout15m(
     return {
       ok: false,
       failed_reasons: failed,
+      direction: direction ?? 'LONG',
       key_levels: {
         entry_reference: null,
         invalidation_level: null,
@@ -120,10 +122,15 @@ export function evaluateIntradayBreakout15m(
     };
   }
 
-  const entryReference = direction === 'UP' ? rangeHigh : direction === 'DOWN' ? rangeLow : price;
+  const entryReference =
+    direction === 'LONG' ? rangeHigh : direction === 'SHORT' ? rangeLow : price;
 
   const invalidation =
-    direction === 'UP' ? rangeHigh - bufferAbs : direction === 'DOWN' ? rangeLow + bufferAbs : null;
+    direction === 'LONG'
+      ? rangeHigh - bufferAbs
+      : direction === 'SHORT'
+        ? rangeLow + bufferAbs
+        : null;
 
   // ✅ target: extensión desde el nivel roto
   // “pro”: aseguramos que el move sea al menos el stopAbs (para RR decente)
@@ -131,15 +138,16 @@ export function evaluateIntradayBreakout15m(
   const baseMove = Number.isFinite(stopAbs) ? Math.max(stopAbs, atr14) : atr14;
 
   const targetLevel =
-    direction === 'UP'
+    direction === 'LONG'
       ? entryReference + baseMove
-      : direction === 'DOWN'
+      : direction === 'SHORT'
         ? entryReference - baseMove
         : null;
 
   return {
     ok: failed.length === 0,
     failed_reasons: failed,
+    direction: direction!,
     key_levels: {
       entry_reference: entryReference,
       invalidation_level: invalidation,

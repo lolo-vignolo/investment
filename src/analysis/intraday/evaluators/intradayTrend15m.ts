@@ -1,6 +1,6 @@
 import { applyTimeAndGapFilters15m } from '../../../domain/utils/intradayTimeFilters';
 import { lastSwingsFractalConfirmed } from '../../../domain/utils/lastSwingsFractalConfirmed';
-import { MarketContext15m } from '../../../types/intradayContext';
+import { MarketContext15m } from '../../../types/intraday/intradayContext';
 import { Candle } from '../../../types/market';
 import { ema, atrEma } from '../../indicators';
 import { lastSwingsFractal } from '../../swings';
@@ -18,6 +18,7 @@ export type IntradayKeyLevels = {
 export type IntradayEvaluatorResult = {
   ok: boolean;
   failed_reasons: string[];
+  direction: 'LONG' | 'SHORT';
   key_levels: IntradayKeyLevels;
   evidence: any;
 };
@@ -39,8 +40,8 @@ export function evaluateIntradayTrend15m(
   ctx: MarketContext15m,
 ): IntradayEvaluatorResult {
   const failed: string[] = [];
-  const tg = applyTimeAndGapFilters15m(ctx);
-  if (!tg.ok) failed.push(...tg.failed_reasons);
+  //   const tg = applyTimeAndGapFilters15m(ctx);
+  //   if (!tg.ok) failed.push(...tg.failed_reasons);
   // -----------------------------
   // 0) Data health + filtros pro
   // -----------------------------
@@ -55,6 +56,7 @@ export function evaluateIntradayTrend15m(
     return {
       ok: false,
       failed_reasons: failed,
+      direction: 'LONG',
       key_levels: {
         entry_reference: null,
         invalidation_level: null,
@@ -113,6 +115,7 @@ export function evaluateIntradayTrend15m(
   return {
     ok,
     failed_reasons: failed,
+    direction: trendUp ? 'LONG' : 'SHORT',
     key_levels: {
       entry_reference: price,
       invalidation_level: invalidation,
