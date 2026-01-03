@@ -1,6 +1,6 @@
 import { Candle } from '../../types/market';
 import { ema, atrWilder } from '../indicators';
-import { highestHigh, lowestLow } from '../../domain/utils/prices';
+import { highestHigh, lowestLow } from '../../utils/prices';
 
 export interface BreakoutEvalResult {
   ok: boolean;

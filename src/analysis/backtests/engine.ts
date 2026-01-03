@@ -115,10 +115,17 @@ export async function runBacktestIntraday15m(
         candles: window,
         expectedLimit: 200 as any,
         strategy: 'INTRADAY',
-        isRth: () => true,
+        timeframeMinutes: 15, // ✅ NUEVO (si tu builder lo usa)
+        isRth: () => true, // ✅ mantenido para no cambiar estructura
       });
 
       for (const strategy of params.strategies) {
+        if (
+          strategy === 'INTRADAY_BREAKOUT' &&
+          !ctx.data_health_check?.can_trade_volume_dependent
+        ) {
+          continue;
+        }
         let ev: any = null;
 
         if (strategy === 'INTRADAY_BREAKOUT') ev = evaluateIntradayBreakout15m(window, ctx);

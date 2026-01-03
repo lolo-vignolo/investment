@@ -103,7 +103,7 @@ export class PolygonProvider implements MarketDataProvider {
     const toDate = to_ts
       ? new Date(to_ts)
       : timeframe === '15m'
-        ? subDaysUTC(new Date(), 8)
+        ? subDaysUTC(new Date(), 0)
         : subDaysUTC(new Date(), 1);
 
     const fromDate = from_ts

@@ -1,5 +1,5 @@
-import { DataHealthCheck } from '../../types/dataHealthCheck.types';
-import { Candle } from '../../types/market';
+import { DataHealthCheck } from '../types/dataHealthCheck.types';
+import { Candle } from '../types/market';
 
 export function strategyRequiresVolume(strategyId: string): boolean {
   const volumeStrategies = new Set([
@@ -19,7 +19,7 @@ export function getMinRequiredCandles(strategy: string): number {
     INTRADAY_BREAKOUT: 50,
     INTRADAY_PULLBACK: 75,
     INTRADAY_TREND: 100,
-    GENERIC: 50,
+    GENERIC: 100,
   };
 
   return requirements[strategy] ?? 50;
@@ -76,18 +76,34 @@ export function assessDataHealth(params: {
   const received = candles.length;
   const missing = Math.max(0, expectedLimit - received);
   const completeness = expectedLimit > 0 ? received / expectedLimit : 0;
-  console.log('completeness', completeness);
-
-  const missingVolume = candles.reduce((acc, c) => acc + (c.volume == null ? 1 : 0), 0);
-  const zeroVolume = candles.reduce((acc, c) => acc + (c.volume === 0 ? 1 : 0), 0);
-
-  const missingVolumePct = received > 0 ? missingVolume / received : 1;
-  const zeroVolumePct = received > 0 ? zeroVolume / received : 0;
-
   const warnings: string[] = [];
-  console.log('received < minRequired', received < minRequired);
 
-  // 1) Crítico: mínimo absoluto
+  // ✅ 0) Validación de orden cronológico
+  const isChronological = candles.every((c, i) => {
+    if (i === 0) return true;
+    return new Date(c.ts).getTime() >= new Date(candles[i - 1].ts).getTime();
+  });
+
+  if (!isChronological) {
+    return {
+      level: 'CRITICAL',
+      candles_received: received,
+      candles_expected: expectedLimit,
+      missing_candles: missing,
+      completeness_pct: completeness * 100,
+      missing_volume_candles: 0,
+      zero_volume_candles: 0,
+      missing_volume_pct: 0,
+      zero_volume_pct: 0,
+      recent_time_gaps: 0,
+      warnings: ['CRITICAL: Candles not in chronological order - data corruption detected'],
+      can_trade: false,
+      can_trade_price_only: false,
+      can_trade_volume_dependent: false,
+    };
+  }
+
+  // ✅ 1) Crítico: mínimo absoluto
   if (received < minRequired) {
     return {
       level: 'CRITICAL',
@@ -95,10 +111,10 @@ export function assessDataHealth(params: {
       candles_expected: expectedLimit,
       missing_candles: missing,
       completeness_pct: completeness * 100,
-      missing_volume_candles: missingVolume,
-      zero_volume_candles: zeroVolume,
-      missing_volume_pct: missingVolumePct * 100,
-      zero_volume_pct: zeroVolumePct * 100,
+      missing_volume_candles: 0,
+      zero_volume_candles: 0,
+      missing_volume_pct: 0,
+      zero_volume_pct: 0,
       recent_time_gaps: 0,
       warnings: [`Need at least ${minRequired} candles, got ${received}`],
       can_trade: false,
@@ -106,8 +122,17 @@ export function assessDataHealth(params: {
       can_trade_volume_dependent: false,
     };
   }
+  // ✅ 2) Volumen stats
+  const missingVolume = candles.reduce((acc, c) => acc + (c.volume == null ? 1 : 0), 0);
+  const zeroVolume = candles.reduce((acc, c) => acc + (c.volume === 0 ? 1 : 0), 0);
 
-  // 2) Time gaps (últimas 20 velas)
+  const missingVolumePct = received > 0 ? missingVolume / received : 1;
+  const zeroVolumePct = received > 0 ? zeroVolume / received : 0;
+
+  // Zero volume cuenta como "medio missing" (distorsiona cálculos)
+  const effectiveMissingVolumePct = missingVolumePct + zeroVolumePct * 0.5;
+
+  // ✅ 3) Time gaps (últimas 20 velas)
   const recentCandles = candles.slice(-20);
   const recentGaps = detectTimeGaps({
     candles: recentCandles,
@@ -117,20 +142,9 @@ export function assessDataHealth(params: {
 
   if (recentGaps > 0) warnings.push(`${recentGaps} recent time gaps detected`);
 
-  // 3) Volumen missing / zero volume warnings
-  if (missingVolumePct > volumeMissingWarnPct) {
-    warnings.push(
-      `${missingVolume} candles missing volume (${(missingVolumePct * 100).toFixed(1)}%)`,
-    );
-  }
-  if (zeroVolumePct > 0.2) {
-    warnings.push(`${zeroVolume} candles with zero volume (${(zeroVolumePct * 100).toFixed(1)}%)`);
-  }
+  // ✅ 4) Determinar nivel base (price-only)
 
-  // 4) Determinar nivel
   let level: DataHealthCheck['level'] = 'GOOD';
-  let canTradePriceOnly = true;
-  let canTradeVolumeDependent = true;
 
   // Base por completeness + gaps
   if (completeness >= 0.95 && recentGaps === 0) level = 'EXCELLENT';
@@ -139,43 +153,51 @@ export function assessDataHealth(params: {
   else if (completeness >= 0.5) level = 'POOR';
   else level = 'CRITICAL';
 
-  // Penalización por gaps recientes
-  if (recentGaps >= 2 && level === 'EXCELLENT') level = 'GOOD';
-  if (recentGaps >= 3 && (level === 'GOOD' || level === 'EXCELLENT')) level = 'ACCEPTABLE';
-  if (recentGaps >= 4) level = 'POOR';
-
-  // Penalización por volumen missing (solo afecta estrategias con volumen)
-  if (missingVolumePct > volumeMissingWarnPct) {
-    // no bajamos nivel todavía, solo warning
-    canTradeVolumeDependent = true;
-  }
-  console.log('leeevel', level);
-  if (missingVolumePct > volumeMissingHardFailPct) {
-    // acá directamente NO se puede confiar en volumen
-    canTradeVolumeDependent = false;
-    warnings.push(
-      `Volume data too incomplete (${(missingVolumePct * 100).toFixed(
-        1,
-      )}%) -> volume-dependent strategies disabled`,
-    );
-
-    // Si el nivel era muy bueno, degradamos un poco
+  // ✅ 5) Penalización por gaps recientes (crítico para timing)
+  if (recentGaps >= 4) {
+    level = 'CRITICAL'; // ❌ timing muy unreliable
+    warnings.push(`${recentGaps} recent gaps → entry/exit timing unreliable`);
+  } else if (recentGaps >= 3) {
+    if (level === 'EXCELLENT' || level === 'GOOD') level = 'ACCEPTABLE';
+    warnings.push(`${recentGaps} recent time gaps detected`);
+  } else if (recentGaps >= 2) {
     if (level === 'EXCELLENT') level = 'GOOD';
-    if (level === 'GOOD') level = 'ACCEPTABLE';
+    warnings.push(`${recentGaps} recent time gaps detected`);
+  } else if (recentGaps === 1) {
+    warnings.push('1 recent time gap detected');
   }
 
-  // POOR / CRITICAL bloquean todo
+  // ✅ 6) Flags de trading
+  let canTradePriceOnly = level !== 'POOR' && level !== 'CRITICAL';
+  let canTradeVolumeDependent = canTradePriceOnly; // empieza igual
+
+  // ✅ 7) Volumen warnings
+  if (effectiveMissingVolumePct > volumeMissingWarnPct) {
+    const pct = (effectiveMissingVolumePct * 100).toFixed(1);
+    warnings.push(`${missingVolume} missing + ${zeroVolume} zero volume (effective ${pct}%)`);
+  }
+
+  // ✅ 8) Volumen hard fail
+  if (effectiveMissingVolumePct > volumeMissingHardFailPct) {
+    canTradeVolumeDependent = false;
+    const pct = (effectiveMissingVolumePct * 100).toFixed(1);
+    warnings.push(`Volume data unreliable (${pct}% missing/zero) → volume strategies disabled`);
+
+    // Degrade nivel si era muy bueno
+    if (level === 'EXCELLENT') level = 'GOOD';
+    else if (level === 'GOOD') level = 'ACCEPTABLE';
+  }
+
+  // ✅ 9) Final check
   if (level === 'POOR' || level === 'CRITICAL') {
     canTradePriceOnly = false;
     canTradeVolumeDependent = false;
-    warnings.push('Insufficient data quality for reliable signals');
+    warnings.push('Data quality insufficient for reliable signals');
   } else if (level === 'ACCEPTABLE') {
     warnings.push('Data quality below optimal, trade with caution');
   }
-
   // can_trade “genérico”
-  const canTrade = canTradePriceOnly; // genérico = price-only (más permisivo)
-  console.log(level);
+  // genérico = price-only (más permisivo)
 
   return {
     level,
@@ -192,7 +214,7 @@ export function assessDataHealth(params: {
     recent_time_gaps: recentGaps,
     warnings,
 
-    can_trade: canTrade,
+    can_trade: canTradePriceOnly, // genérico = price-only (más permisivo)
     can_trade_price_only: canTradePriceOnly,
     can_trade_volume_dependent: canTradeVolumeDependent,
   };

@@ -185,3 +185,60 @@ function calcRsi(avgGain: number, avgLoss: number): number {
   const rs = avgGain / avgLoss;
   return clamp(100 - 100 / (1 + rs), 0, 100);
 }
+
+/**
+ * Estima cuánto "budget de riesgo diario" consume una señal en unidades de R.
+ * - Siempre devuelve un número NEGATIVO (ej: -1.0R, -1.4R).
+ * - No es PnL real, es un control macro conservador.
+ */
+export function estimateLossRForSignal(params: {
+  entryPrice: number;
+  stopPrice: number;
+
+  atrPct?: number | null; // ctx.atr_pct (ej: 0.015 => 1.5%)
+  scoreTotal?: number | null; // score.total (0..100)
+  rrAfterCosts?: number | null; // assessment.rr_after_costs?.rr_ratio
+}): number {
+  const { entryPrice, stopPrice, atrPct, scoreTotal, rrAfterCosts } = params;
+
+  // --- 0) sanity ---
+  if (!Number.isFinite(entryPrice) || entryPrice <= 0) return -1;
+  if (!Number.isFinite(stopPrice) || stopPrice <= 0) return -1;
+
+  const stopAbs = Math.abs(entryPrice - stopPrice);
+  if (!Number.isFinite(stopAbs) || stopAbs <= 0) return -1;
+
+  // --- 1) Penalización por stop vs volatilidad ---
+  // stopPct: tamaño del stop relativo al precio
+  const stopPct = stopAbs / entryPrice;
+
+  // volPct: volatilidad típica (ATR%) si la tenemos; fallback conservador 1.5%
+  const volPct = atrPct != null && Number.isFinite(atrPct) && atrPct > 0 ? atrPct : 0.015;
+
+  // ratio: stop vs volatilidad. Ej: stop=3%, ATR%=1.5% => ratio=2.0
+  const stopVsVol = stopPct / volPct;
+
+  // convertimos ratio a unidades: 1 => ~1R, 2 => ~1.7R, etc.
+  // clamp para que nunca sea menor a 0.6 ni mayor a 2.3
+  const sizeUnits = clamp(0.9 + (stopVsVol - 1) * 0.8, 0.6, 2.3);
+
+  // --- 2) Ajuste por score (mejor score => consume menos) ---
+  // scoreTotal esperado 0..100
+  const s = scoreTotal != null && Number.isFinite(scoreTotal) ? scoreTotal : 60;
+  const score01 = clamp(s / 100, 0, 1);
+
+  // scorePenalty: 0.85 (score alto) .. 1.25 (score bajo)
+  const scorePenalty = clamp(1.25 - score01 * 0.4, 0.85, 1.25);
+
+  // --- 3) Ajuste por RR (mejor RR => consume menos) ---
+  const rr = rrAfterCosts != null && Number.isFinite(rrAfterCosts) ? rrAfterCosts : 1.2;
+
+  // rrPenalty: RR alto => menos consumo
+  // >=1.8 => 0.85, >=1.4 => 0.95, else => 1.1
+  const rrPenalty = rr >= 1.8 ? 0.85 : rr >= 1.4 ? 0.95 : 1.1;
+
+  // --- 4) Total ---
+  const units = clamp(sizeUnits * scorePenalty * rrPenalty, 0.6, 2.5);
+
+  return -units;
+}

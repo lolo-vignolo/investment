@@ -1,5 +1,5 @@
-import { applyTimeAndGapFilters15m } from '../../../domain/utils/intradayTimeFilters';
-import { highestHigh, lowestLow } from '../../../domain/utils/prices';
+import { applyTimeAndGapFilters15m } from '../../../utils/intradayTimeFilters';
+import { highestHigh, lowestLow } from '../../../utils/prices';
 import { IntradayEvalResult } from '../../../types/intraday/intradayBreakout15m.types';
 import { MarketContext15m } from '../../../types/intraday/intradayContext';
 import { Candle } from '../../../types/market';

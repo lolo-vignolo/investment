@@ -1,4 +1,4 @@
-import { assessDataHealth, getMinRequiredCandles } from '../../domain/utils/dataHealthCheck';
+import { assessDataHealth, getMinRequiredCandles } from '../../utils/dataHealthCheck';
 import { DataHealthCheck } from '../../types/dataHealthCheck.types';
 import { DailyLevels, MarketContext15m } from '../../types/intraday/intradayContext';
 import { Candle } from '../../types/market';

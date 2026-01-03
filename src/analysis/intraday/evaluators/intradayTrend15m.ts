@@ -1,5 +1,5 @@
-import { applyTimeAndGapFilters15m } from '../../../domain/utils/intradayTimeFilters';
-import { lastSwingsFractalConfirmed } from '../../../domain/utils/lastSwingsFractalConfirmed';
+import { applyTimeAndGapFilters15m } from '../../../utils/intradayTimeFilters';
+import { lastSwingsFractalConfirmed } from '../../../utils/lastSwingsFractalConfirmed';
 import { MarketContext15m } from '../../../types/intraday/intradayContext';
 import { Candle } from '../../../types/market';
 import { ema, atrEma } from '../../indicators';

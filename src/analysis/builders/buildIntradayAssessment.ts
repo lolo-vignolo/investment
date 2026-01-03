@@ -1,4 +1,4 @@
-import { lastSwingsFractalConfirmed } from '../../domain/utils/lastSwingsFractalConfirmed';
+import { lastSwingsFractalConfirmed } from '../../utils/lastSwingsFractalConfirmed';
 import {
   IntradayAssessment,
   TradeabilityScore,

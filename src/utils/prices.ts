@@ -1,4 +1,4 @@
-import { Candle } from '../../types/market';
+import { Candle } from '../types/market';
 
 export function pctChange(from: number, to: number) {
   return (to - from) / from;

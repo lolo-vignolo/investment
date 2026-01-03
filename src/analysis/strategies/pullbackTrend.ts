@@ -1,8 +1,8 @@
 import { Candle } from '../../types/market';
 import { ema, atrWilder, rsi } from '../indicators';
 import { lastSwingsFractal } from '../swings';
-import { highestHigh, lowestLow } from '../../domain/utils/prices';
-import { lastSwingsFractalConfirmed } from '../../domain/utils/lastSwingsFractalConfirmed';
+import { highestHigh, lowestLow } from '../../utils/prices';
+import { lastSwingsFractalConfirmed } from '../../utils/lastSwingsFractalConfirmed';
 
 export interface PullbackTrendEvalResult {
   ok: boolean;
