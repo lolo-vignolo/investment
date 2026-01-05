@@ -1,29 +1,5 @@
-import { DataHealthCheck } from '../types/dataHealthCheck.types';
-import { Candle } from '../types/market';
-
-export function strategyRequiresVolume(strategyId: string): boolean {
-  const volumeStrategies = new Set([
-    'VWAP_BREAKOUT',
-    'RVOL_SPIKE',
-    'VOLUME_CONFIRM',
-    'VOLUME_BREAKOUT',
-    'INTRADAY_BREAKOUT_VOLUME',
-    'INTRADAY_BREAKOUT',
-  ]);
-
-  return volumeStrategies.has(strategyId);
-}
-
-export function getMinRequiredCandles(strategy: string): number {
-  const requirements: Record<string, number> = {
-    INTRADAY_BREAKOUT: 50,
-    INTRADAY_PULLBACK: 75,
-    INTRADAY_TREND: 100,
-    GENERIC: 100,
-  };
-
-  return requirements[strategy] ?? 50;
-}
+import { DataHealthCheck } from '../../types/dataHealthCheck.types';
+import { Candle } from '../../types/market';
 
 export function detectTimeGaps(params: {
   candles: Candle[];
@@ -57,7 +33,6 @@ export function detectTimeGaps(params: {
 export function assessDataHealth(params: {
   candles: Candle[];
   expectedLimit: number;
-  minRequired: number;
   timeframeMinutes: number; // 15
   isRth: (ts: string | number | Date) => boolean;
   volumeMissingHardFailPct?: number; // default 0.25 (25%)
@@ -66,7 +41,6 @@ export function assessDataHealth(params: {
   const {
     candles,
     expectedLimit,
-    minRequired,
     timeframeMinutes,
     isRth,
     volumeMissingHardFailPct = 0.25,
@@ -103,25 +77,6 @@ export function assessDataHealth(params: {
     };
   }
 
-  // ✅ 1) Crítico: mínimo absoluto
-  if (received < minRequired) {
-    return {
-      level: 'CRITICAL',
-      candles_received: received,
-      candles_expected: expectedLimit,
-      missing_candles: missing,
-      completeness_pct: completeness * 100,
-      missing_volume_candles: 0,
-      zero_volume_candles: 0,
-      missing_volume_pct: 0,
-      zero_volume_pct: 0,
-      recent_time_gaps: 0,
-      warnings: [`Need at least ${minRequired} candles, got ${received}`],
-      can_trade: false,
-      can_trade_price_only: false,
-      can_trade_volume_dependent: false,
-    };
-  }
   // ✅ 2) Volumen stats
   const missingVolume = candles.reduce((acc, c) => acc + (c.volume == null ? 1 : 0), 0);
   const zeroVolume = candles.reduce((acc, c) => acc + (c.volume === 0 ? 1 : 0), 0);

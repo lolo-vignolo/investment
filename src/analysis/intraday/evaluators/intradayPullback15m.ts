@@ -2,7 +2,7 @@ import { applyTimeAndGapFilters15m } from '../../../utils/intradayTimeFilters';
 import { lastSwingsFractalConfirmed } from '../../../utils/lastSwingsFractalConfirmed';
 import { MarketContext15m } from '../../../types/intraday/intradayContext';
 import { Candle } from '../../../types/market';
-import { ema, atrEma, rsi } from '../../indicators';
+import { ema, atrEma, rsi, last } from '../../indicators';
 
 export type IntradayKeyLevels = {
   entry_reference: number | null;
@@ -24,28 +24,20 @@ export type IntradayEvaluatorResult = {
   evidence: any;
 };
 
-function last<T>(arr: T[]) {
-  return arr[arr.length - 1];
-}
-
-// RSI rápido (mismo estilo que ya usabas)
-
 export function evaluateIntradayPullback15m(
   c15: Candle[],
+  indicators: {
+    rvol20: number | null;
+    atr14: number | null;
+    ema20: number | null;
+    ema50: number | null;
+    vwap: number | null;
+    atrEma: number | null;
+    rsi14: number | null;
+  },
   ctx: MarketContext15m,
 ): IntradayEvaluatorResult {
   const failed: string[] = [];
-  //   const tg = applyTimeAndGapFilters15m(ctx);
-  //   if (!tg.ok) failed.push(...tg.failed_reasons);
-  // -----------------------------
-  // 0) Data health + filtros pro
-  // -----------------------------
-  if (c15.length < 140) failed.push('Datos insuficientes 15m (>=140)');
-  if (ctx.data_health.missing_volume_candles > 0) failed.push('Faltan volúmenes en velas (15m)');
-
-  // Pullback funciona mal en RANGE o con muy poco volumen relativo
-  if (ctx.regime === 'RANGE') failed.push('Regime RANGE (pullback baja calidad)');
-  if (ctx.rvol20 != null && ctx.rvol20 < 1.2) failed.push('RVOL bajo (< 1.2)');
 
   if (failed.length) {
     return {
@@ -65,21 +57,16 @@ export function evaluateIntradayPullback15m(
   const closes = c15.map((c) => c.close);
   const price = last(closes)!;
 
-  const ema20 = last(ema(closes, 20))!;
-  const ema50 = last(ema(closes, 50))!;
-  const atr14 = last(atrEma(c15, 14))!;
-  const rsi14 = last(rsi(closes, 14));
-
   // 1) Tendencia intradía (contexto)
-  const trendUp = ema20 > ema50;
-  const trendDown = ema20 < ema50;
+  const trendUp = indicators.ema20! > indicators.ema50!;
+  const trendDown = indicators.ema20! < indicators.ema50!;
 
   if (!trendUp && !trendDown) {
     failed.push('No hay tendencia intradía (EMA20 ~ EMA50).');
   }
 
   // 2) Pullback: precio “vuelve” hacia EMA20/EMA50 pero sin romper estructura
-  const distToEma20Pct = Math.abs((price - ema20) / price);
+  const distToEma20Pct = Math.abs((price - indicators.ema20!) / price);
 
   // Rangos razonables intradía (ajustables):
   const MIN_PULLBACK = 0.003; // 0.30%
@@ -88,35 +75,41 @@ export function evaluateIntradayPullback15m(
   if (distToEma20Pct > MAX_PULLBACK)
     failed.push('Pullback demasiado profundo (riesgo de reversión).');
 
-  const RSI_LONG_MIN = 35;
-  const RSI_LONG_MAX = 65;
+  // Long pullback: busca recuperación desde oversold
+  const RSI_LONG_MIN = 35; // no demasiado bajo (no reversión)
+  const RSI_LONG_MAX = 60; // no demasiado alto (aún hay momentum)
 
-  const RSI_SHORT_MIN = 35;
-  const RSI_SHORT_MAX = 65;
+  // Short pullback: busca rechazo desde overbought
+  const RSI_SHORT_MIN = 40; // no demasiado bajo (aún bearish)
+  const RSI_SHORT_MAX = 65; // pullback desde overbought
 
   // pero condicionado por trendUp / trendDown
   const rsiOk =
-    rsi14 != null
+    indicators.rsi14 != null
       ? trendUp
-        ? rsi14 >= RSI_LONG_MIN && rsi14 <= RSI_LONG_MAX
+        ? indicators.rsi14 >= RSI_LONG_MIN && indicators.rsi14 <= RSI_LONG_MAX
         : trendDown
-          ? rsi14 >= RSI_SHORT_MIN && rsi14 <= RSI_SHORT_MAX
+          ? indicators.rsi14 >= RSI_SHORT_MIN && indicators.rsi14 <= RSI_SHORT_MAX
           : false
       : false;
-  if (!rsiOk) failed.push(`RSI fuera de rango (${rsi14?.toFixed(1) ?? 'NA'}).`);
+  if (!rsiOk) failed.push(`RSI fuera de rango (${indicators.rsi14?.toFixed(1) ?? 'NA'}).`);
 
   // Para “long pullback”: queremos que el precio esté cerca y empiece a recuperar (>= EMA20)
   // Para “short pullback”: lo contrario (<= EMA20)
-  const ema20RecoverOk = trendUp ? price >= ema20 : trendDown ? price <= ema20 : false;
+  const ema20RecoverOk = trendUp
+    ? price >= indicators.ema20!
+    : trendDown
+      ? price <= indicators.ema20!
+      : false;
   if (!ema20RecoverOk) failed.push('No hay recuperación vs EMA20 (aún no estabiliza).');
 
   // -----------------------------
   // 6) VWAP alignment (pro)
   // -----------------------------
   // Si hay VWAP: en long prefiero estar >= VWAP; en short <= VWAP
-  if (ctx.vwap != null) {
-    if (trendUp && price < ctx.vwap) failed.push('Trend UP pero precio debajo de VWAP');
-    if (trendDown && price > ctx.vwap) failed.push('Trend DOWN pero precio encima de VWAP');
+  if (indicators.vwap != null) {
+    if (trendUp && price < indicators.vwap) failed.push('Trend UP pero precio debajo de VWAP');
+    if (trendDown && price > indicators.vwap) failed.push('Trend DOWN pero precio encima de VWAP');
   }
 
   // 4) Invalidation estructural: swing low/high
@@ -132,9 +125,9 @@ export function evaluateIntradayPullback15m(
 
   // 5) Target: vuelta al último swing en dirección de la tendencia (si existe) o 1*ATR
   const target = trendUp
-    ? (swings.lastHigh?.price ?? price + atr14)
+    ? (swings.lastHigh?.price ?? price + indicators.atrEma!)
     : trendDown
-      ? (swings.lastLow?.price ?? price - atr14)
+      ? (swings.lastLow?.price ?? price - indicators.atrEma!)
       : null;
 
   const ok = failed.length === 0;
@@ -153,10 +146,10 @@ export function evaluateIntradayPullback15m(
     },
     direction,
     evidence: {
-      ema20,
-      ema50,
-      atr14,
-      rsi14,
+      ema20: indicators.ema20,
+      ema50: indicators.ema50,
+      atrEma: indicators.atrEma,
+      rsi14: indicators.rsi14,
       dist_to_ema20_pct: distToEma20Pct,
       direction: direction,
       swings: {

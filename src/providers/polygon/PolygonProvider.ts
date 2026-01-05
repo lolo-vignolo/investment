@@ -1,5 +1,5 @@
 import { MarketDataProvider, MarketData, Timeframe } from '../../types/market';
-
+import { DateTime } from 'luxon';
 type PolygonAgg = {
   t: number; // timestamp ms
   o: number;
@@ -110,8 +110,16 @@ export class PolygonProvider implements MarketDataProvider {
       ? new Date(from_ts)
       : subDaysUTC(toDate, daysForLimit(timeframe, limit));
 
-    const from = yyyyMmDd(fromDate);
-    const to = yyyyMmDd(toDate);
+    // const from = yyyyMmDd(fromDate);
+    // const to = yyyyMmDd(toDate);
+
+    const from = '2025-11-21';
+    const to = '2025-12-30';
+
+    const startMs = DateTime.fromISO(`${from}T11:00:00`, { zone: 'America/New_York' }).toMillis();
+
+    const endMs = DateTime.fromISO(`${to}T15:00:00`, { zone: 'America/New_York' }).toMillis();
+    console.log({ from, to });
 
     const url =
       `${this.baseUrl}/v2/aggs/ticker/${encodeURIComponent(symbol)}` +
@@ -132,6 +140,7 @@ export class PolygonProvider implements MarketDataProvider {
     }
 
     const results = json.results ?? [];
+    console.log('lastCandel', toISO(results[results.length - 1].t));
 
     const candles = results
       .map((r) => ({

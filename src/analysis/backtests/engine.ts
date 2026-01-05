@@ -7,10 +7,13 @@ import {
 import { IntradayStrategyId } from '../../types/intraday/dto.intraday';
 import { Candle, MarketDataProvider } from '../../types/market';
 import { buildIntradayAssessment } from '../builders/buildIntradayAssessment';
-import { buildMarketContext15m } from '../builders/buildMarketContext15m';
 import { evaluateIntradayBreakout15m } from '../intraday/evaluators/intradayBreakout15m';
 import { evaluateIntradayPullback15m } from '../intraday/evaluators/intradayPullback15m';
 import { evaluateIntradayTrend15m } from '../intraday/evaluators/intradayTrend15m';
+import { ContextServices } from '../../services/context.services';
+import { isRth15m } from '../../utils/addCandles15mToIso';
+import { IndicatorsService } from '../../services/indicators.services';
+import { last } from '../indicators';
 
 function sliceByTime(candles: Candle[], from_ts?: string, to_ts?: string) {
   return candles.filter((c) => {
@@ -76,6 +79,9 @@ export async function runBacktestIntraday15m(
 ): Promise<BacktestRunResult> {
   const trades: BacktestTrade[] = [];
 
+  const contextService = new ContextServices();
+  const indicatorService = new IndicatorsService();
+
   const maxTradesPerDay = params.max_trades_per_day ?? 5;
   const maxLossRPerDay = params.max_loss_r_per_day ?? -2;
   const cooldownCandles = params.cooldown_candles_after_stop ?? 2;
@@ -111,12 +117,25 @@ export async function runBacktestIntraday15m(
       if (lossRToday <= maxLossRPerDay) continue;
 
       const window = candles.slice(0, i + 1); // ✅ sólo hasta "ahora"
-      const ctx = buildMarketContext15m({
+      const lastC = window[window.length - 1];
+
+      // Indicators
+      const ATR14 = indicatorService.getATR14(window);
+      const EMA20 = indicatorService.getEMA20(window.map((c) => c.close));
+      const EMA50 = indicatorService.getEMA50(window.map((c) => c.close));
+      const ATR_PCT = indicatorService.getATRPct(lastC ? lastC.close : 0, ATR14);
+      const RVOL20 = indicatorService.getRvol20(window);
+      const VWAP_SERIES = indicatorService.getVwapSeries(window);
+      const VWAP = last(VWAP_SERIES);
+      const ATR_EMA = indicatorService.getATR_EMA14(window);
+      const RSI14 = indicatorService.getRSI14(window.map((c) => c.close));
+
+      const ctx = contextService.getSymbolContext15m({
         candles: window,
-        expectedLimit: 200 as any,
-        strategy: 'INTRADAY',
-        timeframeMinutes: 15, // ✅ NUEVO (si tu builder lo usa)
-        isRth: () => true, // ✅ mantenido para no cambiar estructura
+        expectedLimit: 200,
+        timeframeMinutes: 15,
+        isRth: isRth15m,
+        ...({ symbol } as any),
       });
 
       for (const strategy of params.strategies) {
@@ -128,11 +147,51 @@ export async function runBacktestIntraday15m(
         }
         let ev: any = null;
 
-        if (strategy === 'INTRADAY_BREAKOUT') ev = evaluateIntradayBreakout15m(window, ctx);
-        else if (strategy === 'INTRADAY_PULLBACK') ev = evaluateIntradayPullback15m(window, ctx);
-        else if (strategy === 'INTRADAY_TREND') ev = evaluateIntradayTrend15m(window, ctx);
+        switch (strategy) {
+          case 'INTRADAY_BREAKOUT':
+            ev = evaluateIntradayBreakout15m(
+              window,
+              {
+                rvol20: RVOL20,
+                atr14: ATR14,
+                vwap: VWAP ?? null,
+              },
+              ctx,
+            );
+            break;
+          case 'INTRADAY_PULLBACK':
+            ev = evaluateIntradayPullback15m(
+              window,
+              {
+                rvol20: RVOL20,
+                atr14: ATR14,
+                vwap: VWAP ?? null,
+                ema20: EMA20 ?? null,
+                ema50: EMA50 ?? null,
+                atrEma: ATR_EMA ?? null,
+                rsi14: RSI14 ?? null,
+              },
+              ctx,
+            );
 
-        if (!ev || !ev.ok) continue;
+            break;
+          case 'INTRADAY_TREND':
+            ev = evaluateIntradayTrend15m(
+              window,
+              {
+                rvol20: RVOL20,
+                atr14: ATR14,
+                vwap: VWAP ?? null,
+                ema20: EMA20 ?? null,
+                ema50: EMA50 ?? null,
+                atrEma: ATR_EMA ?? null,
+              },
+              ctx,
+            );
+            break;
+          default:
+            ev = null;
+        }
 
         const { assessment, score } = buildIntradayAssessment({
           strategy_id: strategy,
@@ -147,9 +206,14 @@ export async function runBacktestIntraday15m(
           } as any,
           capital_usd: params.capital_usd,
           risk_budget_pct: params.risk_budget_pct,
-          context: {
-            vwap: ctx.vwap,
-            rvol20: ctx.rvol20,
+          indicators: {
+            vwap: VWAP ?? null,
+            rvol20: RVOL20,
+            atr14: ATR14,
+            ema20: EMA20,
+            ema50: EMA50,
+            atrEma: ATR_EMA,
+            rsi: RSI14,
             regime: ctx.regime,
           },
           execution_params: params.execution_params,

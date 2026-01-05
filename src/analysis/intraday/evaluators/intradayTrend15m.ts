@@ -1,9 +1,7 @@
-import { applyTimeAndGapFilters15m } from '../../../utils/intradayTimeFilters';
 import { lastSwingsFractalConfirmed } from '../../../utils/lastSwingsFractalConfirmed';
 import { MarketContext15m } from '../../../types/intraday/intradayContext';
 import { Candle } from '../../../types/market';
-import { ema, atrEma } from '../../indicators';
-import { lastSwingsFractal } from '../../swings';
+import { ema, atrEma, last } from '../../indicators';
 
 export type IntradayKeyLevels = {
   entry_reference: number | null;
@@ -23,10 +21,6 @@ export type IntradayEvaluatorResult = {
   evidence: any;
 };
 
-function last<T>(arr: T[]) {
-  return arr[arr.length - 1];
-}
-
 function slopePct(series: number[], lookback: number) {
   if (series.length < lookback + 1) return 0;
   const a = series[series.length - 1];
@@ -37,20 +31,20 @@ function slopePct(series: number[], lookback: number) {
 
 export function evaluateIntradayTrend15m(
   c15: Candle[],
+  indicators: {
+    rvol20: number | null;
+    atr14: number | null;
+    ema20: number | null;
+    ema50: number | null;
+    vwap: number | null;
+    atrEma: number | null;
+  },
   ctx: MarketContext15m,
 ): IntradayEvaluatorResult {
   const failed: string[] = [];
-  //   const tg = applyTimeAndGapFilters15m(ctx);
-  //   if (!tg.ok) failed.push(...tg.failed_reasons);
-  // -----------------------------
-  // 0) Data health + filtros pro
-  // -----------------------------
-  if (c15.length < 120) failed.push('Datos insuficientes 15m (>=120)');
-  if (ctx.data_health.missing_volume_candles > 0) failed.push('Faltan volúmenes en velas (15m)');
 
-  // Trend funciona mejor con volumen y tendencia (no rango)
-  if (ctx.regime === 'RANGE') failed.push('Regime RANGE (trend baja calidad)');
-  if (ctx.rvol20 != null && ctx.rvol20 < 1.1) failed.push('RVOL bajo (< 1.1)');
+  if (indicators.rvol20 != null && indicators.rvol20 < 0.25)
+    failed.push('RVOL extremadamente bajo (< 0.25)');
 
   if (failed.length) {
     return {
@@ -70,15 +64,13 @@ export function evaluateIntradayTrend15m(
   const closes = c15.map((c) => c.close);
   const price = last(closes)!;
 
-  const ema20 = last(ema(closes, 20))!;
-  const ema50 = last(ema(closes, 50))!;
-  const atr14 = last(atrEma(c15, 14))!;
-
   // Dirección intradía: EMA20 vs EMA50 + pendiente EMA20
   const ema20Slope = slopePct(ema(closes, 20), 10); // ~2.5h en 15m
 
-  const trendUp = ema20 > ema50 && price >= ema20 && ema20Slope > 0;
-  const trendDown = ema20 < ema50 && price <= ema20 && ema20Slope < 0;
+  const trendUp =
+    indicators.ema20! > indicators.ema50! && price >= indicators.ema20! && ema20Slope > 0;
+  const trendDown =
+    indicators.ema20! < indicators.ema50! && price <= indicators.ema20! && ema20Slope < 0;
 
   if (!trendUp && !trendDown) {
     failed.push('No hay tendencia intradía clara (EMA20/EMA50 + slope EMA20).');
@@ -87,9 +79,9 @@ export function evaluateIntradayTrend15m(
   // -----------------------------
   // 2) VWAP alignment (pro)
   // -----------------------------
-  if (ctx.vwap != null) {
-    if (trendUp && price < ctx.vwap) failed.push('Trend UP pero precio debajo de VWAP');
-    if (trendDown && price > ctx.vwap) failed.push('Trend DOWN pero precio encima de VWAP');
+  if (indicators.vwap != null) {
+    if (trendUp && price < indicators.vwap) failed.push('Trend UP pero precio debajo de VWAP');
+    if (trendDown && price > indicators.vwap) failed.push('Trend DOWN pero precio encima de VWAP');
   }
 
   // Invalidation estructural: último swing contra tu dirección
@@ -107,7 +99,9 @@ export function evaluateIntradayTrend15m(
   // Target “pro” simple: 1R o 1 ATR, lo que sea más conservador
   // (esto solo define un target_level inicial; el builder puede recalcular si querés)
   const stopAbs = invalidation != null ? Math.abs(price - invalidation) : NaN;
-  const baseMove = Number.isFinite(stopAbs) ? Math.max(stopAbs, atr14) : atr14;
+  const baseMove = Number.isFinite(stopAbs)
+    ? Math.max(stopAbs, indicators.atr14!)
+    : indicators.atr14!;
   const target = trendUp ? price + baseMove : trendDown ? price - baseMove : null;
 
   const ok = failed.length === 0;
@@ -125,10 +119,10 @@ export function evaluateIntradayTrend15m(
       support: null,
     },
     evidence: {
-      ema20,
-      ema50,
+      ema20: indicators.ema20,
+      ema50: indicators.ema50,
       ema20_slope_pct: ema20Slope,
-      atr14,
+      atr14: indicators.atr14,
       swings: {
         method: 'fractal_2_2',
         last_swing_low: swings.lastLow ?? null,

@@ -31,6 +31,14 @@ export type IntradayAssessment = {
   version: 'v1.0';
   timeframe: '15m'; // ✅ renombrado
   as_of_candle_ts: string;
+  as_of_candle_ts_ny: string;
+  direction: TradeDirection;
+
+  action: {
+    price_to_buy: number;
+    take_profit_price: number;
+    stop_loss_price: number;
+  };
 
   entry: {
     last_price: number;
@@ -52,7 +60,7 @@ export type IntradayAssessment = {
     target_level: number;
     target_distance_abs: number;
     target_distance_pct: number;
-    target_source: 'RESISTANCE' | 'SWING' | 'RANGE_EXT' | 'EVALUATOR' | 'UNKNOWN';
+    target_source: 'RESISTANCE' | 'SWING' | 'RANGE_EXT' | 'TARGET_LEVEL' | 'UNKNOWN';
   };
 
   rr: {
@@ -122,7 +130,7 @@ export interface IntradaySignal {
     units: 'PRICE';
   };
 
-  assessment: IntradayAssessment;
+  assessment?: IntradayAssessment;
   score: TradeabilityScore;
 
   // ✅ Agregamos el snapshot de contexto para debug
@@ -133,7 +141,6 @@ export interface IntradaySignal {
     atr_pct: number;
     regime: 'TREND' | 'RANGE' | 'HIGH_VOL' | 'UNKNOWN';
   };
-
   evidence?: unknown;
 }
 

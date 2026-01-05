@@ -29,7 +29,35 @@ export function isRth15m(isoTs: string): boolean {
   if (!isWeekday) return false;
 
   const start = 9 * 60 + 30; // 09:30
+  //   const end = 16 * 60; // 16:00
   const end = 16 * 60; // 16:00
 
   return nyMin >= start && nyMin <= end;
+}
+
+export function toNyLocalIso(isoTs: string): string {
+  const d = new Date(isoTs);
+
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/New_York',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false,
+  }).formatToParts(d);
+
+  const get = (t: string) => parts.find((p) => p.type === t)?.value ?? '';
+
+  // en-CA -> YYYY-MM-DD
+  const yyyy = get('year');
+  const mm = get('month');
+  const dd = get('day');
+  const hh = get('hour');
+  const mi = get('minute');
+  const ss = get('second');
+
+  return `${yyyy}-${mm}-${dd}T${hh}:${mi}:${ss}`;
 }

@@ -1,4 +1,4 @@
-import { MarketContext15m } from '../../types/intraday/intradayContext';
+import { MarketContext15m } from '../types/intraday/intradayContext';
 
 export type TimeFilterResult = {
   ok: boolean;

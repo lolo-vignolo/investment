@@ -1,51 +1,26 @@
-import { applyTimeAndGapFilters15m } from '../../../utils/intradayTimeFilters';
 import { highestHigh, lowestLow } from '../../../utils/prices';
 import { IntradayEvalResult } from '../../../types/intraday/intradayBreakout15m.types';
 import { MarketContext15m } from '../../../types/intraday/intradayContext';
 import { Candle } from '../../../types/market';
-import { atrWilder } from '../../indicators';
 
 export function evaluateIntradayBreakout15m(
   c15: Candle[],
+  indicators: {
+    rvol20: number | null;
+    atr14: number | null;
+    vwap: number | null;
+  },
   ctx: MarketContext15m,
 ): IntradayEvalResult {
   const failed: string[] = [];
-  //   const tg = applyTimeAndGapFilters15m(ctx);
-  //   if (!tg.ok) failed.push(...tg.failed_reasons);
 
-  if (c15.length < 80) failed.push('Datos insuficientes 15m (>=80)');
-  if (ctx.data_health.missing_volume_candles > 0) failed.push('Faltan volúmenes en velas (15m)');
-  // -----------------------------
-  if (failed.length) {
-    console.log('[BREAKOUT FAIL]', {
-      symbol: 'unknown',
-      ts: ctx.as_of_ts,
-      failed,
-      regime: ctx.regime,
-      rvol20: ctx.rvol20,
-      vwap: ctx.vwap,
-    });
-  }
+  console.log(indicators.rvol20);
+  console.log(indicators.atr14);
 
-  if (failed.length) {
-    return {
-      ok: false,
-      failed_reasons: failed,
-      direction: 'LONG',
-      evidence: { ctx },
-      key_levels: {
-        entry_reference: null,
-        invalidation_level: null,
-        support: null,
-        target_level: null,
-        resistance: null,
-        units: 'PRICE',
-      },
-    };
-  }
+  if (indicators.rvol20 != null && indicators.rvol20 < 0.3)
+    failed.push('RVOL extremadamente bajo (< 0.3)');
+  if (indicators.atr14 == null) failed.push('ATR14 no disponible');
 
-  if (ctx.regime === 'RANGE') failed.push('Regime RANGE (evitar breakouts)');
-  if (ctx.rvol20 != null && ctx.rvol20 < 1.2) failed.push('RVOL bajo (< 1.2)');
   if (failed.length) {
     return {
       ok: false,
@@ -63,6 +38,8 @@ export function evaluateIntradayBreakout15m(
       evidence: { ctx },
     };
   }
+  console.log('logicc');
+
   /**
    * Lógica:
    * 1 vela = 15 minutos        
@@ -80,11 +57,15 @@ export function evaluateIntradayBreakout15m(
   const last = c15[c15.length - 1];
   const price = last.close;
 
-  const atr14 = atrWilder(c15, 14).at(-1)!;
   const BUFFER_PRICE = 0.0015;
   const BUFFER_VOLATILITY = 0.25;
 
-  const bufferAbs = Math.max(price * BUFFER_PRICE, atr14 * BUFFER_VOLATILITY);
+  const bufferPrice = price * BUFFER_PRICE;
+  const bufferVol = indicators.atr14! * BUFFER_VOLATILITY;
+  const bufferAbs = Math.min(
+    Math.max(bufferPrice, bufferVol * 0.5), // Mínimo medio ATR
+    price * 0.005, // Máximo 0.5%
+  );
 
   /**
    * Confirmamos ruptura 15m
@@ -98,10 +79,10 @@ export function evaluateIntradayBreakout15m(
 
   const direction = upBreak ? 'LONG' : downBreak ? 'SHORT' : null;
 
-  if (direction === 'LONG' && ctx.vwap != null && price < ctx.vwap) {
+  if (direction === 'LONG' && indicators.vwap != null && price < indicators.vwap) {
     failed.push('Breakout UP pero debajo de VWAP');
   }
-  if (direction === 'SHORT' && ctx.vwap != null && price > ctx.vwap) {
+  if (direction === 'SHORT' && indicators.vwap != null && price > indicators.vwap) {
     failed.push('Breakout DOWN pero encima de VWAP');
   }
 
@@ -118,7 +99,17 @@ export function evaluateIntradayBreakout15m(
         resistance: rangeHigh,
         units: 'PRICE',
       },
-      evidence: { rangeLen, rangeHigh, rangeLow, bufferAbs, atr14, price, upBreak, downBreak, ctx },
+      evidence: {
+        rangeLen,
+        rangeHigh,
+        rangeLow,
+        bufferAbs,
+        indicators,
+        price,
+        upBreak,
+        downBreak,
+        ctx,
+      },
     };
   }
 
@@ -135,7 +126,9 @@ export function evaluateIntradayBreakout15m(
   // ✅ target: extensión desde el nivel roto
   // “pro”: aseguramos que el move sea al menos el stopAbs (para RR decente)
   const stopAbs = invalidation != null ? Math.abs(entryReference - invalidation) : NaN;
-  const baseMove = Number.isFinite(stopAbs) ? Math.max(stopAbs, atr14) : atr14;
+  const baseMove = Number.isFinite(stopAbs)
+    ? Math.max(stopAbs, indicators.atr14!)
+    : indicators.atr14!;
 
   const targetLevel =
     direction === 'LONG'
@@ -156,6 +149,16 @@ export function evaluateIntradayBreakout15m(
       target_level: targetLevel,
       units: 'PRICE',
     },
-    evidence: { rangeLen, rangeHigh, rangeLow, bufferAbs, atr14, price, upBreak, downBreak, ctx },
+    evidence: {
+      rangeLen,
+      rangeHigh,
+      rangeLow,
+      bufferAbs,
+      indicators,
+      price,
+      upBreak,
+      downBreak,
+      ctx,
+    },
   };
 }

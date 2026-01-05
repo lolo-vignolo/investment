@@ -17,22 +17,103 @@ export function last<T>(arr: T[]): T | undefined {
   return arr[arr.length - 1];
 }
 
-export function vwapSeries(candles: Candle[]): number[] {
+// export function vwapSeries(candles: Candle[]): number[] {
+//   let cumPV = 0;
+//   let cumV = 0;
+//   const out: number[] = [];
+
+//   for (const c of candles) {
+//     const v = c.volume ?? 0;
+//     const tp = (c.high + c.low + c.close) / 3;
+
+//     cumPV += tp * v;
+//     cumV += v;
+
+//     out.push(cumV > 0 ? cumPV / cumV : tp);
+//   }
+
+//   return out;
+// }
+
+// export function rvol20(candles: Candle[]): number | null {
+//   if (candles.length < 25) return null;
+
+//   const vols = candles.map((c) => c.volume ?? 0);
+//   const vLast = last(vols) ?? 0;
+//   const vSma20 = last(sma(vols, 20)) ?? 0;
+
+//   if (vSma20 <= 0) return null;
+//   return vLast / vSma20;
+// }
+
+export function vwapSeries(candles: Candle[]): (number | null)[] {
+  const out: (number | null)[] = [];
   let cumPV = 0;
   let cumV = 0;
-  const out: number[] = [];
+  let currentDay = '';
+
+  // Configuración de volumen mínimo
+  const MIN_VOLUME_PER_CANDLE = 100; // Ajusta según tus activos
+  const MIN_TOTAL_VOLUME = 1000; // Volumen acumulado mínimo
 
   for (const c of candles) {
+    const candleDay = new Date(c.ts).toISOString().split('T')[0];
+
+    // ✅ Reset al cambiar de día
+    if (candleDay !== currentDay) {
+      cumPV = 0;
+      cumV = 0;
+      currentDay = candleDay;
+    }
+
     const v = c.volume ?? 0;
     const tp = (c.high + c.low + c.close) / 3;
 
-    cumPV += tp * v;
-    cumV += v;
+    // ✅ Solo acumular velas con volumen suficiente
+    if (v >= MIN_VOLUME_PER_CANDLE) {
+      cumPV += tp * v;
+      cumV += v;
+    }
 
-    out.push(cumV > 0 ? cumPV / cumV : tp);
+    // ✅ Solo calcular VWAP si hay volumen acumulado suficiente
+    if (cumV >= MIN_TOTAL_VOLUME) {
+      out.push(cumPV / cumV);
+    } else {
+      out.push(null); // No hay suficiente volumen para VWAP confiable
+    }
   }
 
   return out;
+}
+
+// ============================================================================
+// RVOL con validación de volumen
+// ============================================================================
+
+export function rvol20(candles: Candle[]): number | null {
+  if (candles.length < 25) return null;
+
+  const MIN_VOLUME_THRESHOLD = 100; // Volumen mínimo para considerar válida una vela
+
+  const vols = candles.map((c) => c.volume ?? 0);
+  const vLast = vols[vols.length - 1];
+
+  // ✅ Verificar que la última vela tenga volumen suficiente
+  if (vLast < MIN_VOLUME_THRESHOLD) return null;
+
+  // Calcular SMA20 solo con velas que tienen volumen suficiente
+  const validVols = vols.filter((v) => v >= MIN_VOLUME_THRESHOLD);
+
+  // ✅ Necesitamos al menos 20 velas válidas para calcular SMA20
+  if (validVols.length < 20) return null;
+
+  // Tomar las últimas 20 velas válidas
+  const last20Valid = validVols.slice(-20);
+  const vSma20 = last20Valid.reduce((sum, v) => sum + v, 0) / 20;
+
+  if (vSma20 <= 0) return null;
+
+  return vLast / vSma20;
 }
 
 export function sma(values: number[], period: number): number[] {
@@ -48,17 +129,6 @@ export function sma(values: number[], period: number): number[] {
   }
 
   return out;
-}
-
-export function rvol20(candles: Candle[]): number | null {
-  if (candles.length < 25) return null;
-
-  const vols = candles.map((c) => c.volume ?? 0);
-  const vLast = last(vols) ?? 0;
-  const vSma20 = last(sma(vols, 20)) ?? 0;
-
-  if (vSma20 <= 0) return null;
-  return vLast / vSma20;
 }
 
 export function spreadProxyPct(c: Candle): number {
@@ -131,6 +201,11 @@ export function atrWilder(candles: Candle[], period = 14): number[] {
   }
 
   return out;
+}
+
+export function atrPct(price: number, atr14: number | null): number | null {
+  if (atr14 != null && price > 0) return atr14 / price;
+  return null;
 }
 
 /** ATR alternativo: EMA(TR). Útil si querés un ATR más “reactivo” */
@@ -241,4 +316,12 @@ export function estimateLossRForSignal(params: {
   const units = clamp(sizeUnits * scorePenalty * rrPenalty, 0.6, 2.5);
 
   return -units;
+}
+
+export function slopePct(series: number[], lookback: number) {
+  if (series.length < lookback + 1) return 0;
+  const a = series[series.length - 1];
+  const b = series[series.length - 1 - lookback];
+  if (b === 0) return 0;
+  return (a - b) / b;
 }
